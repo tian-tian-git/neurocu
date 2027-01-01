@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>CDP Grounding 集成测试页</title>
+<style>
+  body { font-family: "Microsoft YaHei", sans-serif; margin: 0; padding: 24px; }
+  button { font-size: 16px; padding: 10px 24px; margin: 8px; }
+  #hidden-save { visibility: hidden; }
+  #spacer { height: 1600px; background: linear-gradient(#eef, #fee); }
+  #covered-wrap { position: relative; display: inline-block; }
+  #cover { position: absolute; inset: 0; background: rgba(0,0,0,0.35); display: none; z-index: 50; }
+</style>
+</head>
+<body>
+  <h1>集成测试页</h1>
+  <div id="toolbar">
+    <button id="save">保存</button>
+    <button id="save-as">另存为</button>
+    <button id="save-close">保存并关闭</button>
+    <button id="hidden-save">保存</button>
+    <span id="covered-wrap"><button id="covered-save">保存</button><div id="cover"></div></span>
+    <button id="disabled-save" disabled>保存</button>
+    <a id="save-link" href="#x">保存帮助文档</a>
+    <input id="save-input" type="text" placeholder="保存文件名" value="">
+    <div id="save-div" role="button" tabindex="0">保存</div>
+    <label id="save-label">保存选项</label>
+  </div>
+  <div id="spacer">（滚动占位 1600px，保证可滚动 ≥800px）</div>
+  <button id="scroll-save">保存</button>
+  <script>
+    window.showCover = () => document.getElementById('cover').style.display = 'block';
+    window.hideCover = () => document.getElementById('cover').style.display = 'none';
+  </script>
+</body>
+</html>

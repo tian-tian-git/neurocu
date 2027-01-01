@@ -1,0 +1,86 @@
+# Changelog
+
+All notable changes to NeuroCU are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/). All test counts below are real local runs (`pytest tests -p no:cacheprovider`), with zero deleted assertions.
+
+## [0.9.1] - 2027-01-01 — R4.2 实战 Electron 输入通路强化（2105 tests）
+
+### Added
+- `UIAProprioceptor.invoke_or_set` 非值写入动作级联：`Invoke` → `SelectionItemPattern.Select()`（新增常量 IID/PatternId 经 Windows SDK IDL 核对）→ `TogglePattern.Toggle()`。
+- `AdaptiveInputDriver`：新增 `prefer_wm_char`（跳过 UIA SetValue 避免 React/Vue 受控组件 `input` 事件缺失）、`submit` 与公开 `press_enter` 方法、`verify_timeout_s` 动作后异步反馈轮询窗口参数（默认 0.0 向后兼容）。
+- `WM_CHAR` 通道在 `Chrome_RenderWidgetHostHWND` 上打字前自动向目标输入框 `bbox` 中心发送鼠标点击脉冲建立 DOM 焦点（`dom_focus_click` 记录审计），`replace` 模式额外投递 `Ctrl+A` + `Backspace`（`ctrl_a_backspace_sent` 记录审计）。
+- 占位符伪信号识别（`_is_placeholder_text`）与 Chromium `WM_GETTEXT` 恒空盲区处理（返回 `None` 未知态而非假空串）。
+- 点击降级通道对 `hwnd=0` 的 UIA 子元素自动路由到最大可见 `Chrome_RenderWidgetHostHWND`，按 `target_el.bbox` 屏幕中心换算客户区坐标并发送 `WM_MOUSEMOVE` + 拟人按压间隔。
+- 新增 `tests/drivers/test_adaptive_input_electron.py` 专项测试，主树全量 **`2105 passed in 66.41s (0:01:06)`**（0 failed）。
+
+
+## [0.9.0] — 2027-01-01
+
+First public, open-source release prepared for GitHub publication. All internal development directories, private reference material, local temporary logs and personal machine identifiers were removed from this distribution.
+
+### Release verification
+- Full test suite inside the clean release tree: **`2094 passed in 60.81s (0:01:00)`** (command: `python -B -m pytest tests -p no:cacheprovider` with `PYTHONDONTWRITEBYTECODE=1`, exit code 0, 0 failed / 0 errors).
+- Source-tree pre-release baseline for the same code scope: `2094 passed in 63.27s` (independent supervisor re-run: `2094 passed in 64.17s`).
+- Added `scripts/release_privacy_scan.py` for automated personal-path / identifier / forbidden-directory checks, producing a clean `privacy_scan_report.json` (`all_pass: true`).
+- Added Apache-2.0 `LICENSE`, rewritten public `README.md` and three architecture/comparison documents under `docs/`.
+
+### Changed (release hygiene, no behavioral downgrade)
+- Default temporary outputs of `ocr`, `browser_cdp`, `bench_v2.run` and `pipeline_demo` now resolve to the operating-system temporary directory (`tempfile.gettempdir()` under a `neurocu` subfolder) instead of a repository-local temporary log folder; callers can still pass `work_dir` / `--out` explicitly.
+- Test temporary fixtures are isolated to an OS-level temporary folder (`neurocu_pytest`) outside the repository, preserving all isolation assertions.
+- Package metadata cleaned (`version = "0.9.0"`, author `NeuroCU Contributors`, Apache-2.0), and `*.ps1` OCR workers declared as package data.
+
+## [0.9.0-rc4.1] — 2027-01-01 (R4.1: Adaptive Input & Text Guard)
+
+- Main-tree tests: **2094 passed** (`2094 passed in 63.27s`), net **+142** over R4 (`103` text_guard tests + `34` adaptive_input offline tests, both verified via `pytest --collect-only`, plus `5` additional parameterized module/coverage cases in the main tree; zero deleted).
+- **`text_guard` merged** (`neurocu.text_guard`, 103 tests): `TextEditGuard.plan` guards non-empty replacement text and requires explicit confirmation before overwriting existing content; wired into `pipeline_demo` stage 3 (`text_precheck_blocked_overwrite=True`) and `AdaptiveInputDriver`.
+- **`AdaptiveInputDriver` added** (`neurocu.drivers.adaptive_input`, 34 offline unit tests) with read-only `UIAProprioceptor.read_value` support:
+  - Default `allow_real_input=False` DryRun plan mode (`verdict='dry_run'`, `real_input_sent=False`).
+  - Fail-closed window-title prefix whitelist (`allowed_title_prefixes`), raising `PermissionError` before any input when mismatched.
+  - Three-channel text chain: A `UIA_Value_SetValue` (`old + new` for append) → B `WM_CHAR` with `EM_SETSEL` exact cursor placement (append `(len, len)`, replace `(0, len)`, newline filtering, UTF-16 surrogate pairs for non-BMP characters) → C optional `Win32_Hardware` fallback (disabled by default).
+  - Mandatory read-back verification (caller `verify_fn` or UIA value read-back); on total failure returns `verdict='failed'` (`all_channels_failed_verified`) instead of blind success.
+  - `click` chain: `UIA_Invoke` → `BM_CLICK` (standard Button class only) → `PostMessage` mouse click with exact `ClientToScreen`/`ScreenToClient` coordinate translation → optional hardware fallback, with optional verification callback.
+- **Real Notepad E2E acceptance** (`scripts/verify_adaptive_notepad.py`): 3/3 `pass: true` with exact disk-byte verification:
+  1. `mode='append'` appended `【NeuroCU追加成功】` precisely after existing text (`UIA_Value_SetValue`, driver 215.379 ms).
+  2. Unconfirmed `mode='replace'` on non-empty content blocked by `text_guard`, disk content unchanged (55.387 ms).
+  3. `confirm_overwrite=True` replaced with `确认覆盖全文2027` and persisted exactly (`UIA_Value_SetValue` + UIA native File→Save fallback, 145.611 ms).
+  - Script safety hardening: refuses pre-existing windows with the test token, cleanup via `WM_CLOSE` to the test window only, and exact-PID `taskkill` **without `/T`** only when the process belongs to this run and has no other visible windows. (An earlier isolated probe mishap that used `/T` on a launcher PID and closed two pre-existing Notepad processes in the same UWP process group was disclosed and fixed by removing `/T`.)
+
+## [0.9.0-rc4] — 2027-01-01 (R4: Closed-Loop Cognition & Self-Healing)
+
+- Main-tree tests: **1952 passed** (`1952 passed in 63.52s`, 0 failed / 0 errors / 0 skipped), net **+509** over R3 (`recovery` 46 + `skill_distiller` 90 + `idempotent_exec` 70 + `hybrid_router` 48 + `workspace_layout` 133 + `form_filler` 94 = 481, `pipeline_demo` 10, self-contained import parameterization +18).
+- Merged six self-contained packages:
+  - `recovery`: L1–L5 hierarchical self-healing engine with budget guardrails and human-takeover circuit breaker (50 consecutive failures escalate levels `[1, 1, 2, 3, 4, 4, 5, ...]` and stop automatic retries at attempt 7).
+  - `skill_distiller`: parameterized skill macro distillation and replay with slot validation, window-translation re-anchoring, sensitive-macro approval gate and zero-LLM deterministic replay.
+  - `idempotent_exec`: pre-probe GUI transaction executor, lost-receipt recovery, checkpoint resume and bounded reverse compensation.
+  - `hybrid_router`: three-tier grounding router (`UIA` → coarse `OCR` → foveal enhancement) with lazy OCR worker creation (Tier-1 hits spawn zero PowerShell processes).
+  - `workspace_layout`: multi-monitor slot layout planning and audit (pure in-memory plans in demos).
+  - `form_filler`: qualifier-aware field mapping and formatted fill planning with zero submit actions.
+- Added `pipeline_demo`: six-stage in-memory closed-loop demo (`real_input_sent=False`, `completed=True`).
+- Real WinRT OCR + foveal / hybrid routing benchmarks recorded (126 synthetic UI images, 158 queries):
+  - Coarse full-screen OCR Top-1 **48.10%** → two-stage foveal Top-1 **73.42%** (+25.32 pp, 40/82 baseline failures rescued, 0 regressions).
+  - Hybrid router S1 composite hit **95.57%** (151/158), Tier-1 UIA covered subset mean **0.018 ms** with **0** OCR engine calls, S1 mean latency **52.02 ms** vs **224.90 ms** pure foveal (**4.32x** faster).
+- Process hygiene verified: zero residual `powershell.exe`, `chrome.exe` or `msedge.exe` PIDs after full test runs.
+
+## [0.9.0-rc3] — 2027-01-01 (R3: Grounding, OCR Hardening, CDP & Indexing)
+
+- Main-tree tests: **1443 passed** (`1443 passed in 62.12s`, repeat `58.29s`), net **+156** over R2.
+- `ocr.map_bbox_to_screen` fixed to `floor(x1,y1)` / `ceil(x2,y2)` outer wrapping so non-zero small boxes never collapse at high DPI (+15 tests).
+- `ocr/grounding.py` merged: cross-word bbox union, NFKC/whitespace normalization and strict whole-line matching (`Save` does not match `Save As`) (+27 tests).
+- `browser_cdp` merged: stdlib RFC6455 WebSocket, CDP client, DOM locator and three-source grounding fusion, isolated headless browser session enforcing `--remote-debugging-port=0` (refuses port 9222) and cleaning only its own profile processes (+95 tests).
+- `TargetResolver` exact-name LRU index: N=10,000 pure exact queries improved from **129.042 ms** to **0.521 ms** per query (**~247.8x** faster, 5.56x on 4-exact + 1-miss mixed group) with identical result lists verified by differential tests (+12 tests).
+- Self-contained import tests expanded (+7). Verified zero residual Chrome processes after CDP tests.
+
+## [0.9.0-rc2] — 2027-01-01 (R2: OCR, Simulation, Bench v2 & Red-Team Fixes)
+
+- Main-tree tests: **1287 passed** (`1287 passed in 37.92s`, repeats `42.31s` / `36.20s` / `36.59s`), up from R1 979.
+- Added `ocr` (43 offline + 3 live WinRT OCR tests passing, 0 skipped), `sim` (SimWorld v1, 122 tests) and `bench_v2` (24-task 3-arm paired benchmark with Wilson CI and McNemar exact tests, 63 tests, CLI `python -m neurocu.bench_v2.run`).
+- Contract patches applied (norm1000 float API, coordinate finiteness/clamping hardening).
+- Second-round red teaming: **32 proof-of-concept vulnerabilities** (2 P0, 15 P1, 15 P2) reproduced on the main tree **32/32 pre-fix**, fixed and verified **0/32 post-fix**, with 64 bidirectional tests (`test_redteam_r2_fixes.py`). Notable P0 fixes: critical-action dHash 0 tolerance + exact-pixel SHA-256 ROI binding (`S06`), and keyboard input forbidden-zone checks bound to live `active_focus_rect` rather than decoy targets (`S09`).
+
+## [0.9.0-rc1] — 2027-01-01 (R1: Self-Contained Main Tree)
+
+- Initial integration of independently developed packages into a single self-contained `src/neurocu` tree (no `sys.path` bootstrap hacks, no external delivery directory dependencies; enforced by `test_self_contained_imports.py`).
+- Main-tree tests: **979 passed** (`979 passed in 25.15s`, repeat `23.80s`; 0 failed / 0 errors / 0 skipped).
+- Modules unified: frozen contracts, ctypes UIA proprioception, GDI vision and foveal packer, `model_io` streaming/parser and heuristic planner, safety approval/forbidden-zone/injection gate, multi-vendor model protocol adapters, dual-brain cognition and fire-time binding, skill chunks/reflexes/saccadic gate, telemetry and tracking, default `DryRunDriver` runtime and `doctor` / `scan` / `dry-demo` CLI.
+- First-round red teaming identified 13 failing cases triaged into 11 real code bugs (fixed) and 2 physically impossible `≤1 px` integer-quantization assertions (corrected to the `0.5 * dim / 1000` physical bound).

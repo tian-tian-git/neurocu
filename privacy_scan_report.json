@@ -1,0 +1,11 @@
+{
+  "all_pass": true,
+  "root": ".",
+  "files_scanned": 236,
+  "patterns_checked_count": 12,
+  "forbidden_dir_names_count": 6,
+  "total_files_with_hits": 0,
+  "total_hits": 0,
+  "hits": [],
+  "forbidden_dirs_found": []
+}

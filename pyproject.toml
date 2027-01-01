@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "neurocu"
+version = "0.9.1"
+description = "NeuroCU (神枢): Biomimetic computer-use runtime for Windows with foveal vision, proprioceptive UIA fast path, corollary discharge, skill chunks and evidence-gated safety"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "Apache-2.0"}
+authors = [{name = "NeuroCU Contributors"}]
+dependencies = [
+  "numpy>=1.24",
+  "Pillow>=9.5",
+]
+
+[project.optional-dependencies]
+win = ["pywin32>=306"]
+cv = ["opencv-python-headless>=4.8"]
+dev = ["pytest>=7.4"]
+all = ["pywin32>=306", "opencv-python-headless>=4.8", "pytest>=7.4"]
+
+[project.scripts]
+neurocu = "neurocu.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+neurocu = ["**/*.ps1"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

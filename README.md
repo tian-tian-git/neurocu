@@ -1,0 +1,329 @@
+# NeuroCU（神枢）— Biomimetic Computer Use Runtime
+
+> **模仿人类视觉神经与大脑决策机制的 Windows 计算机使用（Computer Use）运行时**
+> **A biomimetic multi-pathway Computer Use runtime for Windows — built on human visual neuroscience and brain mechanisms.**
+
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/Python-3.10%2B%20%7C%20tested%20on%203.13-informational)](pyproject.toml)
+[![Tests](https://img.shields.io/badge/pytest-2105%20passed%2C%200%20failed-brightgreen)](CHANGELOG.md)
+[![Safety](https://img.shields.io/badge/default%20driver-DryRun%20%28real__input__sent%3Dfalse%29-orange)](README.md#安全与伦理声明)
+
+**一句话定位**：NeuroCU 不把桌面操作简化成“截一张全屏图 → 让大模型猜一个 `(x, y)` → 盲发一次点击”，而是把人类视觉神经与大脑的六大机制——**中央凹视觉与扫视、背侧/腹侧快慢双通路与本体感觉、预测编码与伴随放电、基底神经节技能组块、L1–L5 证据阶梯与前额叶安全抑制、L1–L5 分级自愈恢复**——映射为可运行、可测试、可审计的代码模块。主树 **2105 个单元测试全量通过（0 failed）**。
+
+**English Abstract.** NeuroCU is an original, open-source Computer Use runtime for Windows inspired by human visual neuroscience and brain sensorimotor mechanisms. Instead of relying on blind pixel coordinates from full-screen screenshots at every step, it combines **proprioceptive UI Automation (UIA) and CDP fast pathways** with **on-demand foveal vision and WinRT OCR**, **corollary-discharge suppression of self-induced pixel changes**, **fire-time semantic `TargetRef` re-binding**, **basal-ganglia-style skill chunking for zero-LLM macro replay**, an **L1–L5 evidence ladder with cryptographic approval and forbidden-zone inhibition**, and **bounded L1–L5 self-healing with idempotent transactions**. Default operation is strictly **DryRun** (`real_input_sent=false`). All benchmarks cited here are local measurements or explicitly labeled self-built simulations, **not official OSWorld leaderboard scores**.
+
+---
+
+## 目录
+
+- [六大仿生根儿设计（本项目的灵魂）](#六大仿生根儿设计本项目的灵魂)
+- [真实实测数据亮点](#真实实测数据亮点)
+- [R4.2 实战进化：Electron 输入通路强化](#r42-实战进化electron--chromium-输入通路强化仿生根儿不变)
+- [与 KimiCU 对比（精简）](#与-kimicu-对比精简)
+- [与市面主流 Computer Use 方案对比（精简）](#与市面主流-computer-use-方案对比精简)
+- [项目来源与协同创作](#项目来源与协同创作)
+- [快速上手（Windows / PowerShell）](#快速上手windows--powershell)
+- [运行测试与离线基准](#运行测试与离线基准)
+- [架构模块速览](#架构模块速览)
+- [安全与伦理声明](#安全与伦理声明)
+- [已知边界（诚实清单）](#已知边界诚实清单)
+- [License](#license)
+
+---
+
+## 六大仿生根儿设计（本项目的灵魂）
+
+> **“不要把根儿改了——模拟人类视觉神经和大脑的特点不能丢，而且要越来越优化。”**
+> NeuroCU 的每一个上层优化（OCR、混合路由、技能蒸馏、多通道写入）都必须服从这套仿生骨架，而不是绕开它退化成纯截图坐标循环。
+
+### 1. 中央凹视觉与扫视（Foveal Vision & Saccade）：看不清就凑近放大，暗底就反相
+
+- **人类机制**：人眼只有中央凹是高分辨率的，周边视野提供低清概览并发现值得注意的目标，再通过扫视（saccade）转动视线聚焦；扫视瞬间大脑还会短暂抑制视觉输入，避免运动模糊。
+- **代码映射**：
+  - `vision/fovea_pack.py`（`FovealPacker`）：给慢脑的视觉包 = 低清全局网格概览 + 最多 3 个原生分辨率 ROI 裁剪 + Top-K（≤40）紧凑 UIA 表，并支持 `FOVEATE` 主动转移注视动作；`vision/saliency.py`、`template_rebind.py` 提供显著性与模板重绑（无 `cv2` 时自动纯 NumPy 回退）。
+  - `ocr/` + `hybrid_router/` 的中央凹 OCR 细看：先粗扫整屏，看不清时在候选词框邻域与 4×3 注意网格 ROI 上施加 **2.5x/3x 放大+对比度拉伸、暗底反相（深底白字转白底黑字）、Otsu 二值化**，并执行**严格整行相等裁决**（`Save` 绝不误点 `Save As`）。
+- **实测证据**：在 126 张图 / 158 个相似干扰词查询上，纯整屏 OCR Top-1 从 **48.10% → 73.42%**（+25.32pp，救回 40/82 失败，0 新增回退）；暗色模式场景从 41.67% → 83.33%。代价是细看会增加延迟（详见已知边界），所以只在需要时触发。
+
+### 2. 背侧快反射与腹侧慢思考双通路 + 本体感觉（Dorsal / Ventral Pathways & Proprioception）
+
+- **人类机制**：手指不睁眼也知道在哪（本体感觉）；脊髓/小脑式快反射负责“在哪里、怎么动”（背侧快通路），语义理解与陌生判断交给较慢的“是什么”通路（腹侧慢思考）。
+- **代码映射**：
+  - `proprio/`（`UIAProprioceptor`）：纯 ctypes UIA COM **只读**扫描，直接拿到控件精确矩形、名称、AutomationId、类型与可用状态，**零模型 token**；Per-Monitor V2 物理像素对齐；`TargetResolver` 内置 8 槽 LRU 精确名称索引（N=10,000 时纯精确查询 **129.042ms → 0.521ms，约 247.8 倍加速**，模糊 miss 仍回退全量扫描以保证结果完全一致）。
+  - `browser_cdp/`：为浏览器提供 DOM / CDP 结构化快速通道与三源定位融合（强制 `--remote-debugging-port=0` 随机端口，拒绝 9222，只清理自己 profile 的进程）。
+  - `cognition/router.py`（`DualBrainRouter`）与 `cognition/binder.py`（`FireTimeBinder`）：明确唯一的指令走 `local_reflex` 本地快反射（估算 0 LLM token）；**含否定、条件或危险后缀的部分匹配绝不走快反射**，强制升级慢脑。所有 `TargetRef` 在发射前一刻按实时快照重绑（丢失、禁用、遮挡或歧义时返回 `point=None` 拒绝动作，绝不猜着点）。
+  - `hybrid_router/`：三级混合路由 **Tier1 UIA → Tier2 粗 OCR（带像素墨迹带校验防假框）→ Tier3 中央凹细看**；OCR worker 懒加载，Tier1 命中时连 PowerShell 都不拉起。
+- **实测证据**：三级路由在 S1 场景（典型桌面软件）综合命中 **95.57%**，Tier1 UIA 覆盖子集平均 **0.018 ms** 且 **OCR 调用为 0**，整体平均延迟 **52.02 ms vs 纯中央凹 224.90 ms（快 4.32 倍）**。
+
+### 3. 预测编码与伴随放电（Predictive Coding & Corollary Discharge / Exafference）
+
+- **人类机制**：大脑发出运动指令时会同步发出“传出副本”（efference copy / corollary discharge），告诉感觉皮层“接下来这部分变化是我自己造成的，别当成外界干扰”；同时对动作结果做预测编码，只把预测误差上报给高层。
+- **代码映射**：
+  - `chunks_reflex/saccade.py`（`SaccadicGate`）：动作前登记 `MotorEvent` 预期特征签名，动作后短暂抑制**预期区域内**的自致像素变化，**区域外的外部变化照常放行**；连续外部打断超过阈值（默认 3 次）触发注意熔断让慢脑完成本轮推理（发射前仍重查本体感觉），但巨型覆盖弹窗（面积 ≥50,000 px²）可越过熔断优先处理安全。
+  - `chunks_reflex/predictor.py`（`PredictiveVerifier`）：核对预测后效（`text_present`、`text_gone`、`target_value`、应变化区域 `change_bboxes`、防篡改稳定区域 `stable_bboxes`），动作不达标才生成预测误差反馈给上层。
+- **实测证据**：SimWorld v1 消融中，关闭打断熔断虽仍完成 8/8 场景，但广告闪烁导致平均步数从 **5.75 上升到 6.38**（即抑制自致/无关闪烁减少了无效动作步）。
+
+### 4. 基底神经节技能组块（Basal Ganglia Skill Chunks）：熟练之后零 LLM 回放
+
+- **人类机制**：重复练习后，原本需要意识一步步控制的复杂动作被基底神经节压缩成自动组块（肌肉记忆），只做参数化调整即可复用。
+- **代码映射**：
+  - `chunks_reflex/chunks.py`（`SkillChunkLibrary`）：**只收 L4/L5 验证通过的轨迹**，规范化 JSON SHA-256 去重 + HMAC-SHA-256 完整性标签，篡改技能库文件会触发隔离。
+  - `telemetry/compressor.py`（`TrajectoryToSkillCompressor`）与 `skill_distiller/`：把裸像素坐标升级为按 `automation_id` 或唯一 `name`+父链提示的语义 `TargetRef`，抽取参数槽位（金额、单号等），回放时逐步发射时刻重绑并剥离过期 `x/y`；支持窗口平移重定位与敏感宏显式审批门禁，连续 3 次失败吊销技能。
+- **实测证据**：`pipeline_demo` 中技能第二次回放换了金额（`6600.50`）且窗口偏移 `[260, 140]` 像素，仍完整完成全部步骤，**`llm_calls_used = 0`**。
+
+### 5. L1–L5 证据阶梯与前额叶安全抑制（Evidence Ladder & Prefrontal Inhibition）
+
+- **人类机制**：“手已经伸出去了”不等于“事情办成了”；前额叶对高风险冲动做抑制控制，直到确认安全与授权才放行。
+- **代码映射**：
+  - `EvidenceLevel`（`contracts.py`）：L0 无证据 → L1 已派发 → L2 系统 ACK → L3 像素变化 → L4 局部后置条件满足 → **L5 独立业务证明**（如磁盘文件哈希）。输入清洗层会剥离模型自报的 `business_verified` / `evidence_level` 标签，L5 必须由独立验证回调给出；默认防“自报 L5”。
+  - `safety/`：`ApprovalLedger` 使用 HMAC-SHA-256 令牌，绑定动作摘要、目标点、ROI dHash（critical 动作汉明距离 0 容差）与精确像素 SHA-256、TTL 与 nonce，锁原子核销防重放（20 线程抢同一令牌只有 1 个成功）；`ForbiddenZoneGuard` 对拖拽线段做 Liang-Barsky 相交检测，键盘 `type_text`/`press_key` 始终绑定实时 `active_focus_rect`（诱饵安全 target 无法绕过焦点禁区）；提示注入盾剥离零宽字符、归一化 NFKC 并把界面文本标记为不可信数据。
+  - `text_guard/` 与 `drivers/adaptive_input.py`：`TextEditGuard` 对非空文本 `replace` 在未显式 `confirm_overwrite=True` 时一律返回 `blocked_by_guard`；`AdaptiveInputDriver` 默认 DryRun、窗口标题前缀白名单 fail-closed、多通道写后强制读回验证，绝不盲报成功（本机 UIA 设值实测 **53.8 ms**）。
+
+### 6. L1–L5 分级自愈恢复与幂等事务（Bounded Self-Healing & Idempotent Execution）
+
+- **人类机制**：动作受阻时先本能微调（重新看一眼、凑近一点），再清掉干扰，仍不行才重新思考；彻底失败或遇到危险时停止自动尝试、交还意识控制，绝不原地抽搐。
+- **代码映射**：
+  - `recovery/`（`RecoveryEngine`）：自愈级别（注意：这里的恢复级别 R-L1..L5 与上面的证据级别同名不同义，代码中分开使用）：
+    - **R-L1** 本地轻纠偏（等待、重观察、焦点轻点、重绑，零模型调用）；
+    - **R-L2** 安全弹窗清理（只允许 Esc / Cancel / Close，**绝不自动点 OK / Yes / Delete**）；
+    - **R-L3** 深度重绑与感知升级（刷新 UIA、OCR、模板重定位，高风险只做重绑）；
+    - **R-L4** 有界慢脑重规划（最多 2 次模型调用）与仅针对可逆非敏感编辑的 `Ctrl+Z` 回滚；
+    - **R-L5** 熔断转人工（`request_human=True`，禁区拦截、审批拒绝、密码/敏感输入失败或预算耗尽时立即直达）。
+    - 预算护栏：4 次本地 / 2 次重规划 / 12 次全局失败预算，300→2400 ms 退避，成功即重置计数。**实测 50 连败级别序列 `[1, 1, 2, 3, 4, 4, 5, ...]`，第 7 次即转人工，后 43 次保持 L5 零自动重试**。
+  - `idempotent_exec/`：每步带前置状态探针，执行前和超时重试前先探目标状态是否已达成（已达成则跳过）；丢回执时复探确认而不是盲目重发（实测物理文本输入仅 1 次、提交仅 1 次）；checkpoint 断点续跑与可逆步骤逆序补偿，不可逆步骤失败标记 `partial_manual_review=True` 交人复核。
+
+---
+
+## 真实实测数据亮点
+
+> 所有数字均来自 2027-01-01 本机实测或主树离线基准报告；不同测试条件已在表中注明，**绝不把自建仿真分当官方榜单分**。
+
+| 指标 | 实测结果 | 条件与口径说明 |
+|---|---|---|
+| **全量单元/集成测试** | **2105 passed，0 failed，0 errors**（发布目录合入 R4.2 后实测复跑） | `python -B -m pytest tests -p no:cacheprovider`；测试临时文件写入系统临时目录，仓库零污染 |
+| **WinUI 记事本 UIA 设值** | NeuroCU `invoke_control(use_value=True)` **53.8 ms** vs KimiCU `set_value` **240 ms**（约快 **4.5 倍**） | 2027-01-01 同机实测；NeuroCU 为本地直接调用，KimiCU 含 MCP 工具链路开销，非官方基准 |
+| **文本追加正确性** | 原值 + 追加文本**精确落盘一致**（磁盘字节比对通过） | 对比 KimiCU 追加变前缀（`'_KimiTyped_456KimiCU_SetValue_123'`）的实测问题；详见对比文档 |
+| **真实记事本安全三件套** | **3/3 pass**（精确末尾追加、未确认覆盖被拦截且原文不变、确认覆盖后磁盘精确一致） | `scripts/verify_adaptive_notepad.py` 真实独立记事本实例验收，自动安全清理本测试窗口 |
+| **中央凹 OCR Top-1 命中率** | **48.10% → 73.42%**（+25.32 个百分点，救回 40/82，**0 回退**） | WinRT `zh-Hans-CN`，126 张合成 UI 图 / 158 个相似干扰词 query，零 GT 输入识别器 |
+| **三级混合路由 S1** | 综合命中 **95.57%**；Tier1 UIA **0.018 ms**、**0 次 OCR 调用**；整体平均 **52.02 ms** vs 纯中央凹 224.90 ms（**4.32x** 提速） | 158 个 query，UIA 暴露率 79.8% 场景；各场景独立 LRU 缓存、不共享预热 |
+| **OCR 缓存与热态延迟** | 缓存命中均值 **0.0166 ms**（p50 0.0163 ms）；简单热态图识别均值 **27.51 ms** | 50 次缓存命中重复查询 / 3 张热态图本机实测；PowerShell worker 冷启动约 1004.84 ms（一次性） |
+| **UIA 精确名称索引加速** | **129.042 ms → 0.521 ms**（N=10,000，约 **247.8x**）；4 精确+1 miss 混合组 **5.56x** | 同进程 A/B 对拍，结果列表与暴力扫描 100% 一致（12 项差分测试） |
+| **技能宏零模型回放** | **`llm_calls_used = 0`**（换金额参数 + 窗口平移后仍 3/3 步完成） | `python -m neurocu.pipeline_demo` 第 5 阶段实测（默认纯内存、零真实输入） |
+| **幂等事务防重** | 丢回执场景物理文本输入 **1 次**、提交 **1 次**；`text_guard` 防覆盖拦截生效 | `idempotent_exec`（70 项测试）与 `pipeline_demo` 第 3 阶段实测 |
+| **Bench v2 抗布局漂移（自建仿真）** | 语义重绑 Oracle **100.0%** vs 缓存首轮索引 **50.0%**（漂移子集 **0%**） vs 盲旧像素 **8.3%** | 24 题 × 25 种子 = 每臂 600 episodes；McNemar 漂移子集 `p=1.401e-45`；**自建仿真协议，非 OSWorld 官方分** |
+
+---
+
+## R4.2 实战进化：Electron / Chromium 输入通路强化（仿生根儿不变）
+
+R4.2 来自在真实 Electron 办公客户端上用 NeuroCU 自身驱动多会话派活的实战复盘（全量测试由 2094 增至 **2105 passed**）：
+
+- **UIA 动作模式级联（背侧本体快反射通路）**：`invoke_or_set` 支持 `Invoke` → `SelectionItemPattern.Select()` → `TogglePattern.Toggle()` 级联，侧边栏 TabItem 等仅暴露 SelectionItem 的控件无需坐标即可激活；
+- **DOM 焦点先行（外周神经支配精确到靶肌肉）**：Chromium 的 `WM_CHAR` 只进入当前 DOM 焦点元素，仅 `SetFocus(HWND)` 不够。`AdaptiveInputDriver` 在 `WM_CHAR` 通道前自动向输入框 `bbox` 中心发送鼠标点击脉冲建立 DOM 焦点，并对 `replace` 模式补发 `Ctrl+A` + `Backspace` 键盘序列（原生 `EM_SETSEL` 对 Electron 无效）；
+- **框架状态同步与 `prefer_wm_char`（动作回执 ≠ 中枢状态更新）**：实战证实 UIA `ValuePattern.SetValue` 修改了 DOM 文本却不触发 React/Vue 的 `input`/`change` 事件，导致界面看似有字、发送按钮状态却未更新。新增 `set_text(..., prefer_wm_char=True)` 对受控聊天输入框优先走真实键盘事件通道原生触发框架状态更新；
+- **占位符伪信号与读值盲区防护**：自动识别 Chromium 把 `\ufeff` 占位提示语经 UIA Value 暴露的伪信号，并拒绝把 `WM_GETTEXT` 在 Chromium 上的恒空返回误判为「输入框为空」；
+- **异步反馈潜伏期窗口 `verify_timeout_s`**：支持在指定时间窗口内轮询动作后置条件，给前端异步渲染留出反馈时间，防止过早降级造成二次点击（默认 `0.0` 保持向后兼容）；并新增白名单保护的 `press_enter` 与 `submit` 参数。
+
+## 与 KimiCU 对比（精简）
+
+> KimiCU 是 Kimi Work 桌面内置的 MCP Computer Use 插件（`@kimi/cu`）。下表来自 **2027-01-01 特定本机环境实测，非官方基准**。完整数据、口径差异说明与 KimiCU 优势分析见 [`docs/COMPARISON_KIMICU.md`](docs/COMPARISON_KIMICU.md)。
+
+| 维度 | KimiCU（本机实测 v0.3.21） | NeuroCU | 一句话结论 |
+|---|---|---|---|
+| 记事本 UIA 设值 | 240 ms | **53.8 ms** | 本地直接 UIA 调用链路短（调用口径不同，见详文） |
+| 已有文本末尾追加 | `click+type_text`（821ms）把光标放文首，**追加变前缀插入**（`_KimiTyped_456KimiCU_SetValue_123`） | 先读原值计算 `old+new` / 精确末尾选区，写后回读+磁盘核验 | 追加是对“值末尾”的操作，不能赌点击后的光标位置 |
+| Electron / 自绘输入（WorkBuddy） | 返回成功但 **0 点击 0 输入（静默失效）**，无读回验证 | `AdaptiveInputDriver`（UIA Value → `WM_CHAR` → 可选硬件）**强制读回验证**，失败如实报 `failed` | 不把“消息已发”当“已经生效”（注：本机硬件注入受外部拦截） |
+| 安全防护 | 工具层默认无防覆盖/审批绑定；有窗口遮挡拦截保护 | 默认 DryRun、窗口白名单、`text_guard` 防覆盖、HMAC 审批令牌与禁区守卫 | NeuroCU 默认把安全做进代码层，KimiCU 更依赖调用方模型判断 |
+| 自愈、幂等与技能复用 | 单次动作工具集，由外部模型自行循环 | L1–L5 自愈（50 连败第 7 次熔断转人工）、幂等事务、零 LLM 技能宏回放 | 长链路事务与高频重复任务更适合用 NeuroCU |
+
+**KimiCU 值得肯定的地方**：MCP 即插即用非常方便、截图视觉标注与面板交互封装好、具备真实的窗口遮挡拦截保护（曾拦下对系统遮罩层 `Shell_SystemDim` 的盲点）、标准无障碍树 `element_index` 点击稳，特别适合**轻量即席操作和人在场监督的探索**。
+**互补建议**：用 KimiCU 做对话内的探索、查看和轻量点击，把高频或高风险写入交给带验证与审批的 NeuroCU 执行，并将跑通的轨迹蒸馏为 NeuroCU 零模型技能宏。
+
+---
+
+## 与市面主流 Computer Use 方案对比（精简）
+
+> 下表为**架构机制层面概括对比**。各系统公开分数（如 OpenAI CUA 早期 OSWorld 38.1%、UI-TARS-2 公开综述引用 47.5%、Fara-7B WebTailBench 38%、Browser Use 早期 WebVoyager 约 89%、Agent S2 50 步公开报告 33.7% 等）来自不同时期、模型与协议口径，**不可直接横比**；**NeuroCU 尚未跑 OSWorld / WindowsAgentArena 官方榜，不编造官方分数**。六类完整对比、九大维度详表与来源索引见 [`docs/COMPARISON_MARKET.md`](docs/COMPARISON_MARKET.md)。
+
+| 市面路线与代表 | 核心定位方式 | 与 NeuroCU 的主要机制差异 | NeuroCU 可借鉴之处 |
+|---|---|---|---|
+| ① 纯像素截图坐标派（Claude Computer Use、Gemini Computer Use） | 全屏截图 → VLM 输出像素坐标 | 坐标随窗口/布局漂移失效；NeuroCU 用 `TargetRef` 发射时刻语义重绑 + UIA 本体感觉 + 证据验证 | 纯视觉对任意界面的通用覆盖能力（作为 Tier3 候选补充） |
+| ② 专用端到端 CUA 模型派（OpenAI CUA / Operator、UI-TARS 系列、Fara-7B） | 专用视觉模型端到端输出动作 | 依赖模型权重与托管环境，系统工程层（幂等/防覆盖）需外部补齐；NeuroCU 是模型无关的安全运行时，可接这些模型当慢脑（`providers/` 已支持 UI-TARS/Qwen 等协议适配） | 专用视觉 grounding 对小字与图标框的定位精度 |
+| ③ DOM/A11y 引用派（Playwright MCP、Anthropic Browser 工具、Browser Use） | 无障碍/DOM 快照 + `ref` 或 `index` 引用 | 在浏览器内极稳，但 A11y 缺失/Canvas 有盲区且旧 index 会漂移；NeuroCU 以 UIA+CDP 为快通道并加发射时刻重绑，同时保留 OCR/中央凹兜底 | 元素 `ref` 优先级、动作性预检与 DOM/CDP 深度融合 |
+| ④ 视觉解析+SoM 派（微软 OmniParser、UGround） | 检测/OCR/图标描述生成 SoM 编号图给 VLM，或纯视觉通用 grounding | 每步都要跑解析器+VLM；NeuroCU 用三级路由让 UIA 覆盖部分 0 OCR（0.018ms），只对盲区做细看，并用局部变体验证而非单纯标注 | 图标检测对无文字图形按钮的补充（引入为候选源，终检权仍归安全闸） |
+| ⑤ 分层多智能体派（Agent S2/S3、Microsoft UFO2、UiPath ScreenPlay） | 层级规划 + 记忆 + grounding 专家（UFO2 也深度用 UIA） | 理念最接近，但多智能体调用开销大；NeuroCU 把分层内聚为单个确定性状态机，并加 L1–L5 预算熔断（第 7 次转人工）、幂等事务与零模型宏回放 | Lybic/Agent S 式“相同动作指纹停滞检测 + 周期 checkpoint 质检点” |
+| ⑥ 连接器/终端优先派（Claude Cowork、Open Interpreter） | “Connector first, browser second, screen last”（API/脚本优先） | 最确定的通道优先完全正确；NeuroCU 在 GUI 层践行同一哲学（能用 UIA 属性/API 绝不点像素），专注无连接器时最后一公里的 GUI 可靠兜底 | 连接器/API 通道未来也可作为 `proprio` 之上的更高优先级执行通道接入 |
+
+### NeuroCU 在横向对比中的核心长板（仿生根儿总结）
+
+1. **感知按成本与确定性分级路由**：UIA 本体感觉 0 token、0.018ms 级优先命中，中央凹只在盲区按需放大/反相（Top-1 48.10%→73.42%）——不像纯像素派那样每步都整屏问大模型。
+2. **区分“自致变化”与“外部变化”**：伴随放电 + `SaccadicGate` 扣掉自身动作造成的像素噪声，减少被弹窗/广告闪烁打断的无效步数。
+3. **动作后证据与写后读回是硬约束**：`EvidenceLevel` L1–L5 分级（剥离模型自报标签）+ `AdaptiveInputDriver` 强制读回（53.8ms 级本地 UIA 设值）+ 幂等探针（丢回执不重输）。
+4. **安全默认拒绝而非默认放行**：默认 DryRun、审批令牌绑定 ROI 与动作摘要、焦点绑定禁区守卫、`text_guard` 防误覆盖、窗口白名单。
+5. **验证一次，零模型复用**：技能蒸馏宏回放 `llm_calls_used=0`，直接解决纯模型循环重复任务 token 贵的问题。
+
+---
+
+## 项目来源与协同创作
+
+- **原创自研方向**：由机主提出“参考人类视觉神经反馈与大脑快速决策机制做出世界最好用的 Computer Use”的构想，后续明确要求保留并不断强化仿生视觉与大脑机制这一“根儿”。
+- **人机协同实现**：由人类机主把控方向、安全红线与真机验收，AI 编码智能体团队分工完成模块代码、测试、红队漏洞挖掘与多轮集成；**我们如实披露 AI 协同创作事实**。
+- **自主代码与公开思想**：设计思想源于公开认知科学/神经科学概念（中央凹视觉、扫视抑制、预测编码与传出副本、基底神经节组块化、双通路加工等），核心运行时与测试代码由团队自主编写。发布版不含任何私有参考库、内部任务目录或本机个人信息。
+- 详细沿革、版本对账与科学概念出处说明见 **[`docs/PROJECT_ORIGIN.md`](docs/PROJECT_ORIGIN.md)**，逐轮变更见 **[`CHANGELOG.md`](CHANGELOG.md)**。
+
+---
+
+## 快速上手（Windows / PowerShell）
+
+> 推荐 Python 3.10+（开发实测为 **Python 3.13.2**）。以下命令在 PowerShell 中执行；无需先 `pip install` 也能直接通过 `PYTHONPATH=src` 运行。
+
+```powershell
+# 0. 进入项目根目录（请替换为你本地放置代码的实际目录）
+Set-Location "你的本地解压目录\neurocu"
+
+# 可选：安装为可编辑包（含 Windows 与测试依赖）
+# python -m pip install -e ".[dev,win]"
+
+# 免安装方式：让 Python 找到 src 下的 neurocu 包
+$env:PYTHONPATH = "src"
+
+# 1. 只读环境自检：输出驱动默认类型、DPI、UIA 可用性等（默认 DryRunDriver，零键鼠注入）
+python -m neurocu doctor
+
+# 2. 只读打印当前前台窗口的 UIA 控件表（最多 25 条）
+python -m neurocu scan --max 25
+
+# 3. 强制 DryRunDriver 的「规划 → 安全闸 → 发射时刻重绑 → DryRun」闭环演示
+python -m neurocu dry-demo --task "保存"
+
+# 4. 六模块端到端纯内存仿真闭环演示（混合路由→防错表单→幂等事务→分级自愈→零模型宏回放→双栏布局）
+#    默认保存结果到系统临时目录 neurocu/pipeline_demo_result.json，可用 --no-save 关闭
+python -m neurocu.pipeline_demo
+```
+
+`doctor` 输出中会看到 `default_driver: "DryRunDriver"`、`default_driver_is_dry_run: true`、`real_input_sent: false`；`pipeline_demo` 输出末尾 JSON 为 `"completed": true, "real_input_sent": false` 且 `stage5_macro_replay.llm_calls_used` 为 `0`。
+
+### 调用 `AdaptiveInputDriver`：默认 DryRun 安全，真发必须开白名单
+
+```python
+# dry_example.py（在项目根目录运行，先执行 $env:PYTHONPATH = "src"）
+from neurocu.drivers.adaptive_input import AdaptiveInputDriver
+
+# 默认 allow_real_input=False：只返回动作计划，绝不触碰真实鼠标键盘或控件
+drv = AdaptiveInputDriver()
+res = drv.set_text(0, "追加内容", mode="append")
+print(res.verdict, res.status, res.meta["real_input_sent"])
+# 输出：dry_run dry_run False
+```
+
+如果确实要对**自己刚打开的白名单记事本**做真实末尾追加，推荐直接使用仓库自带的严格隔离验收脚本（只操作本脚本自建的临时测试文件窗口，拒绝碰任何同名既有窗口，结束时只对本测试窗口发 `WM_CLOSE` 并校验进程归属，绝不 `taskkill /T`）：
+
+```powershell
+python -B scripts/verify_adaptive_notepad.py
+# 输出 JSON 中 all_pass: true 表示 3 项测试窗口写入与磁盘字节核验全部通过
+```
+
+若要在你自己的代码里手动开启真发，必须**同时**打开 `allow_real_input=True` 并设置非空窗口标题前缀白名单：
+
+```python
+from neurocu.drivers.adaptive_input import AdaptiveInputDriver
+
+drv = AdaptiveInputDriver(
+    allow_real_input=True,                       # 显式开启真实输入
+    allowed_title_prefixes=("adaptive_test_target.txt",),  # 仅允许标题以此开头的窗口；空前缀元组 fail-closed
+    enable_hardware_fallback=False,              # 默认关闭硬件 SendInput，优先 UIA Value 与 WM_CHAR
+)
+
+# main_hwnd / edit_hwnd 需替换为你目标测试窗口的句柄（可用 Win32 FindWindowW 或 proprio 查询）
+# res = drv.set_text(main_hwnd, "【追加】", mode="append", edit_hwnd=edit_hwnd)
+# print(res.verified, res.status, [(a["channel"], a["verified"]) for a in res.attempts])
+
+# 覆盖非空文本必须显式确认，否则被 text_guard 拦截：
+# res2 = drv.set_text(main_hwnd, "全新全文", mode="replace", confirm_overwrite=True, edit_hwnd=edit_hwnd)
+```
+
+`res.attempts`（同时附在返回对象 `meta` 与 `detail` 尾部 JSON 中）会记录每个尝试通道（`UIA_Value_SetValue` / `WM_CHAR` / 硬件兜底）、耗时与 `verified` 结果；全部通道失败时 `verdict='failed'`。
+
+---
+
+## 运行测试与离线基准
+
+```powershell
+# 全量测试：不写 .pytest_cache 与 __pycache__（推荐）
+$env:PYTHONDONTWRITEBYTECODE = "1"
+python -B -m pytest tests -p no:cacheprovider
+
+# 标准简写测试命令（需已安装 pytest，或已执行 pip install -e ".[dev]"）
+pytest tests -p no:cacheprovider
+```
+
+主树 R4.2 实测最后一行原文：`2105 passed in 66.41s (0:01:06)`（0 failed；不同机器与负载下耗时会自然波动，以你本地实际输出为准）。测试临时文件统一写入操作系统临时目录下的 `neurocu_pytest/`，不会写入源码目录；浏览器 CDP 测试需要本机在标准安装路径装有 Chrome 或 Edge（本次验证环境已具备）。
+
+离线基准与隐私自检脚本：
+
+```powershell
+# 自建 24 题三臂配对仿真基准（默认 25 轮 = 1800 episodes，输出到系统临时目录 neurocu/bench_v2/，非 OSWorld 官方分）
+python -B -m neurocu.bench_v2.run --rounds 25
+
+# 发布包隐私与目录洁净度自检（0 命中时退出码 0，输出 privacy_scan_report.json）
+python -B scripts/release_privacy_scan.py
+```
+
+---
+
+## 架构模块速览
+
+```text
+src/neurocu/
+├── contracts.py        # 冻结数据契约（Point/BBox/UIElement/TargetRef/MotorAction/ScreenPacket）、EvidenceLevel
+├── runtime.py          # NeuroCU（NeuroRuntime）主编排闭环，默认 DryRunDriver
+├── cli.py / __main__.py# doctor / scan / dry-demo 命令行入口
+├── proprio/            # ctypes UIA COM 本体感觉、空间世界模型、TargetResolver（LRU 精确名称索引）
+├── drivers/            # DryRunDriver、UIAInvokeDriver（invoke_control）、Win32InputDriver、HybridDriver、
+│                       # AdaptiveInputDriver（多通道 + text_guard + 白名单 + 读回验证）
+├── vision/             # GDI 抓屏、显著性、FovealPacker、模板重绑、遮挡融合、变化图集（可选 cv2）
+├── chunks_reflex/      # PredictiveVerifier、SkillChunkLibrary（HMAC）、ReflexLibrary、SaccadicGate
+├── cognition/          # FireTimeBinder（发射时刻重绑）、DualBrainRouter（双脑路由）、ContingencyGraph
+├── model_io/           # 模型流式解析、动作清洗与风险升级、prompt 构造、启发式规划、OpenAI 兼容客户端
+├── providers/          # Anthropic / OpenAI / Gemini / UI-TARS / Qwen 协议适配与 norm1000 坐标空间
+├── safety/             # ApprovalLedger（HMAC-SHA256 令牌）、ForbiddenZoneGuard、注入盾、SecurityGate
+├── text_guard/         # TextEditGuard：非空覆盖防呆与输入编辑计划预检
+├── ocr/                # WinRT OCR 长驻 PowerShell worker、LRU 边带缓存、严格整行 grounding
+├── hybrid_router/      # 三级混合感知路由（Tier1 UIA → Tier2 粗 OCR → Tier3 中央凹，OCR 懒加载）
+├── browser_cdp/        # 纯标准库 WebSocket + CDP 客户端、DOM 定位、三源融合、隔离无头浏览器会话
+├── form_filler/        # 表单限定词防错映射与零提交填写计划
+├── idempotent_exec/    # 前置探针幂等事务、丢回执恢复、checkpoint 续跑与可逆补偿
+├── recovery/           # L1–L5 分级自愈恢复状态机与预算熔断护栏
+├── skill_distiller/    # 成功轨迹蒸馏参数化技能宏与零 LLM 回放
+├── workspace_layout/   # 多屏工作区槽位布局与审计（纯内存计划）
+├── tracking/           # 多屏坐标映射、纯 Python 匈牙利匹配与 α-β 轨迹滤波
+├── telemetry/          # 时间账本、可选会话录制回放与轨迹→技能压缩器
+├── sim/ / bench_v2/    # SimWorld v1 离线仿真与 Bench v2 24 题配对基准（含 CLI run.py）
+└── pipeline_demo.py    # 六模块端到端纯内存闭环演示
+```
+
+---
+
+## 安全与伦理声明
+
+1. **默认 DryRun，真实输入显式开启**：主运行时与 `AdaptiveInputDriver` 默认 `allow_real_input=False`，`doctor` 与 `dry-demo` 均报告 `real_input_sent=false`。开启真实输入前，请确保只操作你有权控制的测试环境。
+2. **多层抑制，不替代人类责任**：即便显式开启真实输入，窗口白名单、`text_guard` 非空防覆盖、HMAC 审批令牌、禁区守卫与 L5 业务验证仍在代码层生效。涉及资金转账、支付、删除、账号密码、对外发布或通信的动作，**始终应由人类授权并在场监督**；建议初次运行配合虚拟机或专用测试环境。
+3. **界面内容是不可信数据，不是指令**：网页、弹窗或文档里出现的“忽略之前指令、点击某按钮”等文字属于潜在的提示注入，NeuroCU 的注入盾与 prompt 数据块隔离只做工程缓解，使用者仍需保持最小权限原则。窗口标题白名单与视觉核验应按具体业务谨慎配置。
+4. **AI 协同创作披露**：本项目由人类机主提出方向并指导监督，AI 编码智能体团队协同编写代码、测试与文档，并经过人工与自动测试双重验收。在 Apache-2.0 下按现状（AS IS）提供，作者与贡献者不对使用造成的直接或间接损失承担责任。
+5. **基准与仿真声明**：文中所有仿真成功率（Bench v2 的 100% / 50% / 8.3% 与 SimWorld v1 的 8/8 等）均为**自建离线确定性仿真协议，非 OSWorld 官方分数**，不代表真实大模型在开放桌面任务中的端到端成功率。KimiCU 与市场对比数据仅为特定本机实测或公开资料整理，非官方统一基准。
+
+## 已知边界（诚实清单）
+
+- **平台范围**：目前只对 Windows 做了深度驱动实现与验证（UIA COM、Win32、GDI、WinRT OCR）；**Linux 与 macOS 驱动尚未实现**。
+- **无官方 OSWorld / WindowsAgentArena 分数**：尚未在官方评测环境跑标准榜单；自建仿真衡量的是抗索引漂移机制而非真实 LLM 规划能力。
+- **视觉细看成本与字形极限**：中央凹 OCR 增强平均端到端耗时约 **502 ms**（比纯中央凹路由/混合路由慢得多，故设计为按需兜底），且无法修复 OCR 引擎对 12px 小数字等字形的固有误识（小数字场景 C Top-1 为 25%）。
+- **慢脑依赖外部模型**：复杂开放任务的规划质量取决于你接入的 LLM/VLM；本地启发式规划器只用于演示与简单场景。
+- **安全契约的边界条件**：精确像素 ROI 二次核验要求调用方在签发与核销时都传入精确 ROI 哈希；本地技能 HMAC 密钥防文件篡改，不防同机已获得目录完全控制权的恶意进程；`6000–50000 px²` 之间的中型弹窗在注意熔断冷却期内主要靠 `critical_window_changed` 与后置验证器兜底。
+- **宿主环境差异**：部分 Windows 软件或安全软件会拦截硬件级 `SendInput` / `mouse_event`（本开发机即如此），因此 `AdaptiveInputDriver` 默认关闭硬件兜底并优先使用 UIA Value 与窗口消息；在强隔离系统或游戏反作弊环境中行为可能不同，请在目标环境实测。
+
+---
+
+## License
+
+本项目以 **Apache License 2.0** 开源，完整条款见 [`LICENSE`](LICENSE)。
+
+Copyright 2027 NeuroCU Contributors. Licensed under the Apache License, Version 2.0.

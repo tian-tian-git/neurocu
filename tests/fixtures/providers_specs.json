@@ -1,0 +1,437 @@
+[
+  {
+    "id": "anthropic_computer_toolset_20260801",
+    "provider": "Anthropic",
+    "model_or_tool_id": "computer_toolset_20260801 (Claude Messages API client toolset, GA)",
+    "status": "verified_official",
+    "verified_at": "2027-01-01",
+    "source_urls": [
+      "https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool",
+      "https://docs.anthropic.com/en/docs/agents-and-tools/tool-use/computer-use-tool"
+    ],
+    "api_surface": "POST /v1/messages with tools=[{\"type\": \"computer_toolset_20260801\"}]. No anthropic-beta header required (GA). The toolset expands into 17 member tools; each model call is a tool_use block whose name is the member name and which carries \"toolset_name\": \"computer\"; one assistant turn may contain several calls (batch action).",
+    "models_seen_in_docs": [
+      "claude-fable-5",
+      "claude-mythos-5",
+      "claude-opus-5",
+      "claude-sonnet-5",
+      "claude-opus-4-8",
+      "older models (Opus 4.7 / 4.6 / 4.5, Sonnet 4.6, and earlier) only via computer_20251124 / computer_20250124 with a beta header"
+    ],
+    "beta_header": null,
+    "coordinate_space": "Pixels of the full-display screenshots YOU return, origin at top-left. The toolset takes NO display_width_px / display_height_px / display_number (sending them returns invalid_request_error). The API does not downscale tool_result images: an oversized screenshot is rejected with a validation error, so the application must resize before returning it.",
+    "display_parameters": "none (removed in the 20260801 toolset)",
+    "member_tools_17": [
+      "screenshot",
+      "zoom (input: region [x0, y0, x1, y1])",
+      "left_click (coordinate optional, text = modifier keys such as shift / ctrl / alt / super / ctrl+shift)",
+      "right_click",
+      "middle_click",
+      "double_click",
+      "triple_click",
+      "left_click_drag (start_coordinate, coordinate, optional text modifiers)",
+      "mouse_move (coordinate)",
+      "left_mouse_down",
+      "left_mouse_up",
+      "cursor_position",
+      "scroll (scroll_direction up|down|left|right, scroll_amount, coordinate optional, text optional)",
+      "type (text)",
+      "key (text, optional repeat 1-100)",
+      "hold_key (text, duration seconds <= 300)",
+      "wait (duration seconds <= 300)"
+    ],
+    "action_format_example": "{\"type\": \"tool_use\", \"id\": \"toolu_01\", \"name\": \"left_click\", \"toolset_name\": \"computer\", \"input\": {\"coordinate\": [512, 384]}}",
+    "image_limits_and_tokens": "Newer models (all models supporting the 20260801 toolset): up to 2,576 px on the long edge and 4,784 visual tokens total; a visual token is a 28x28 px patch, cost = ceil(width/28) * ceil(height/28) (about 3.75 MP). Earlier models: 1,568 px long edge and about 1.15 MP. Requests with more than 20 images hit a stricter per-image limit (screenshots of 1920x1080 or smaller fit). Toolset definition costs about 4,520-4,590 input tokens; disabling zoom saves about 410 tokens.",
+    "recommended_resolution": "1024x768 or 1280x720 for general desktop tasks; 1280x800 or 1366x768 for web apps; avoid above 1920x1080. On macOS Retina, capture at device pixel ratio 2 and either downscale the screenshot 2x before sending or halve the returned coordinates before clicking.",
+    "streaming_notes": "Messages API SSE events: message_start, content_block_start, content_block_delta (text_delta / input_json_delta.partial_json for tool_use input / thinking_delta / signature_delta), content_block_stop, message_delta (stop_reason + cumulative usage), message_stop, ping, error. A batch turn emits several tool_use blocks; stream the first complete block's partial_json to start executing early only if you can validate a complete JSON object.",
+    "prompt_cache_notes": "cache_control {\"type\": \"ephemeral\"} on content blocks (or one top-level automatic cache_control); up to 4 breakpoints; cache covers tools -> system -> messages in that order; minimum cacheable prefix is 512 tokens on Fable/Mythos 5.x, Opus 5.x, Sonnet 5.5/5.6, Haiku 5.5; 1,024 on Opus 4.8/4.1 and Sonnet 5/4.6; 4,096 on Opus 4.6/4.5 and Haiku 4.5. TTL 5m default (refresh free on hit) or 1h (write 2x base input); cache read 0.1x base input (0.05x on Opus 5.5/5.6 and Sonnet 5.5/5.6, 0.025x on Fable/Mythos 5.1/5.2). Changing tool definitions invalidates the whole cache; adding or removing images invalidates messages only.",
+    "safety_notes": "Anthropic runs prompt-injection classifiers on computer use; when a screenshot is flagged the model is steered to ask for user confirmation before the next action. Official guidance: dedicated VM/container with minimal privileges, no sensitive credentials, domain allowlist, inform end users and obtain consent. Computer use is ZDR-eligible.",
+    "stop_reason_handling": "tool_use -> execute and send tool_result blocks (with a fresh screenshot); end_turn -> finished; max_tokens -> truncated, raise max_tokens (a tool_use block may be incomplete); pause_turn -> server-side tool loop hit its iteration limit, send the assistant content back unchanged; refusal -> read stop_details and fall back; model_context_window_exceeded -> treat as truncated; server_timeout (beta, Resumable Messages) -> resume if stop_details.resumption says available; schema_enforcement_failed -> discard and do not run the tool calls.",
+    "integration_pitfalls": [
+      "Sending display_width_px / display_height_px / display_number / name to computer_toolset_20260801 returns invalid_request_error; coordinates are simply the pixel space of the screenshots you return.",
+      "Returning a 1920x1080 or larger Retina screenshot without resizing makes the API reject the tool_result image instead of downscaling it (unlike ordinary image blocks).",
+      "Tool calls are now member tool_use blocks with name=\"left_click\" plus toolset_name=\"computer\", NOT a single name=\"computer\" block with input.action; parsers written for computer_20251124 will silently see zero actions.",
+      "Changing the tool list or the toolset config between turns invalidates the entire prompt cache (tools -> system -> messages); keep the tools array byte-stable across the loop.",
+      "Coordinates on macOS Retina are in the pixel space of the screenshot you actually sent: if you downscale 2x, you must halve returned coordinates before injecting OS input."
+    ]
+  },
+  {
+    "id": "anthropic_computer_20251124",
+    "provider": "Anthropic",
+    "model_or_tool_id": "computer_20251124 (beta versioned computer tool)",
+    "status": "verified_official",
+    "verified_at": "2027-01-01",
+    "source_urls": [
+      "https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool",
+      "https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool#earlier-tool-versions"
+    ],
+    "api_surface": "POST /v1/messages with header anthropic-beta: computer-use-2025-11-24 and tools=[{\"type\": \"computer_20251124\", \"name\": \"computer\", \"display_width_px\": 1024, \"display_height_px\": 768, \"display_number\": 1}]. Actions are single tool_use blocks named \"computer\" with input.action. On Amazon Bedrock send computer-use-2025-11-24 in the anthropic_beta array instead of a header.",
+    "models_seen_in_docs": [
+      "claude-opus-4-8",
+      "claude-opus-4-7",
+      "claude-opus-4-6",
+      "claude-sonnet-4-6",
+      "claude-opus-4-5",
+      "docs also note Fable/Mythos 5.x, Opus 5, Sonnet 5 accept computer_20251124 with the computer-use-2025-11-24 beta header; Opus 5.5 / Sonnet 5.5 / Haiku 5.5 / Fable 5.2 / Mythos 5.2 accept it on Bedrock"
+    ],
+    "beta_header": "computer-use-2025-11-24",
+    "coordinate_space": "Pixels of the screenshot returned to the tool, origin top-left; the declared display_width_px / display_height_px define the display the model reasons about. Every coordinate, start_coordinate and region value, and the cursor_position reply, use this pixel space.",
+    "display_parameters": "display_width_px, display_height_px (required), display_number (optional, X11 display), enable_zoom (opt-in boolean that enables the zoom action)",
+    "actions": [
+      "screenshot",
+      "zoom (region [x0, y0, x1, y1]; requires enable_zoom: true)",
+      "left_click",
+      "right_click",
+      "middle_click",
+      "double_click",
+      "triple_click",
+      "left_click_drag",
+      "mouse_move",
+      "left_mouse_down",
+      "left_mouse_up",
+      "scroll",
+      "type",
+      "key",
+      "hold_key",
+      "wait",
+      "cursor_position"
+    ],
+    "action_format_example": "{\"type\": \"tool_use\", \"id\": \"toolu_01\", \"name\": \"computer\", \"input\": {\"action\": \"left_click\", \"coordinate\": [512, 384]}}",
+    "image_limits_and_tokens": "Same visual-token math as the toolset (28x28 px patches). Old-tool overhead: about 466-499 system-prompt tokens for the beta plus about 735 input tokens per tool definition (measured with computer_20250124).",
+    "recommended_resolution": "1024x768 or 1280x720 (desktop), 1280x800 or 1366x768 (web); avoid above 1920x1080; Retina DPR 2 screenshots should be downscaled or coordinates halved.",
+    "streaming_notes": "Same Messages SSE event stream as above. input_json_delta.partial_json carries the action JSON; wait for content_block_stop before executing that action block.",
+    "prompt_cache_notes": "Same cache_control rules as the 20260801 toolset (4 breakpoints, 5m/1h TTL, tools->system->messages prefix). Migration to the toolset requires dropping the anthropic-beta header and the display_* fields.",
+    "safety_notes": "Same prompt-injection classifier steering and sandbox guidance as the toolset. Beta header applies to the whole request even if bash / text editor tools are also present.",
+    "stop_reason_handling": "tool_use / end_turn / max_tokens / pause_turn / refusal / model_context_window_exceeded as above. Run tool calls only when stop_reason is tool_use.",
+    "integration_pitfalls": [
+      "Omitting the anthropic-beta: computer-use-2025-11-24 header on every request fails the beta tool declaration; the header is needed even when the computer tool is mixed with bash / text editor tools.",
+      "display_width_px / display_height_px are required here (the opposite of the 20260801 toolset): the model emits coordinates in the declared space, so a mismatch with the actual screenshot size shifts every click.",
+      "zoom is not available unless enable_zoom: true is set; older integrations that send enable_zoom to computer_toolset_20260801 get an invalid_request_error during migration."
+    ]
+  },
+  {
+    "id": "anthropic_computer_20250124",
+    "provider": "Anthropic",
+    "model_or_tool_id": "computer_20250124 (earlier beta computer tool)",
+    "status": "verified_official",
+    "verified_at": "2027-01-01",
+    "source_urls": [
+      "https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool",
+      "https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool#earlier-tool-versions"
+    ],
+    "api_surface": "POST /v1/messages with header anthropic-beta: computer-use-2025-01-24 and tools=[{\"type\": \"computer_20250124\", \"name\": \"computer\", \"display_width_px\": 1024, \"display_height_px\": 768, \"display_number\": 1}].",
+    "models_seen_in_docs": [
+      "claude-sonnet-4-5",
+      "claude-haiku-4-5",
+      "claude-opus-4-1",
+      "claude-sonnet-4 (deprecated)",
+      "claude-opus-4 (deprecated)",
+      "claude-sonnet-3-7 (deprecated)"
+    ],
+    "beta_header": "computer-use-2025-01-24",
+    "coordinate_space": "Pixels of the screenshot returned to the tool, origin top-left, in the declared display_width_px x display_height_px space.",
+    "display_parameters": "display_width_px, display_height_px (required), display_number (optional)",
+    "actions": [
+      "screenshot",
+      "left_click",
+      "right_click",
+      "middle_click",
+      "double_click",
+      "triple_click",
+      "left_click_drag",
+      "mouse_move",
+      "left_mouse_down",
+      "left_mouse_up",
+      "scroll",
+      "type",
+      "key",
+      "hold_key",
+      "wait",
+      "cursor_position"
+    ],
+    "action_format_example": "{\"type\": \"tool_use\", \"id\": \"toolu_01\", \"name\": \"computer\", \"input\": {\"action\": \"left_click\", \"coordinate\": [512, 384]}}",
+    "image_limits_and_tokens": "Earlier models: up to 1,568 px on the long edge and about 1.15 MP total; 28x28 px visual-token patches.",
+    "recommended_resolution": "1024x768 or 1280x720; avoid above 1920x1080.",
+    "streaming_notes": "Same Messages SSE stream; input_json_delta.partial_json for the action JSON.",
+    "prompt_cache_notes": "Same cache_control rules; note that migrating between tool versions changes the tools block and therefore invalidates the entire cache.",
+    "safety_notes": "Same classifier steering and sandbox guidance.",
+    "stop_reason_handling": "tool_use / end_turn / max_tokens / pause_turn / refusal as above.",
+    "integration_pitfalls": [
+      "No zoom action exists in this version; asking for region zoom requires upgrading to computer_20251124 (enable_zoom) or the 20260801 toolset.",
+      "Older tool versions are not guaranteed to be backwards compatible with newer models: pairing computer_20250124 with a model that expects computer_20251124 is a common silent-failure source.",
+      "The beta header value differs from the tool type string (computer-use-2025-01-24 vs computer_20250124); swapping them is a frequent 400."
+    ]
+  },
+  {
+    "id": "openai_responses_computer_tool",
+    "provider": "OpenAI",
+    "model_or_tool_id": "computer (Responses API tool; replaces the retired computer-use-preview model path)",
+    "status": "verified_official",
+    "verified_at": "2027-01-01",
+    "source_urls": [
+      "https://developers.openai.com/api/docs/guides/tools-computer-use",
+      "https://developers.openai.com/api/docs/guides/tools-computer-use-integration",
+      "https://learn.microsoft.com/en-us/azure/ai-foundry/openai/how-to/computer-use"
+    ],
+    "api_surface": "POST /v1/responses with tools=[{\"type\": \"computer\"}]. The response contains output items of type \"computer_call\" carrying an ordered \"actions\" array (batched actions per turn) and a \"call_id\"; the client executes them in order and posts back a \"computer_call_output\" item. Continue with previous_response_id until the model stops returning computer_call.",
+    "models_seen_in_docs": [
+      "gpt-6.2-sol (SDK and direct API examples)",
+      "gpt-6-astra (code-execution examples; docs recommend code execution for GPT-6 Astra and state the computer tool remains supported as an alternative)",
+      "gpt-5.4 (Azure Foundry deployment example, limited access)"
+    ],
+    "beta_header": null,
+    "coordinate_space": "Pixels of the screenshot supplied in computer_call_output.output (image_url data URL, detail: \"original\"). If you downscale a screenshot, map the returned x/y back to the environment's pixel space before executing.",
+    "action_types": [
+      "click (button left|right|middle, x, y)",
+      "double_click (x, y)",
+      "drag (path: list of {x, y} points, at least 2)",
+      "move (x, y)",
+      "scroll (scroll_x, scroll_y, x, y)",
+      "keypress (keys: array of key names)",
+      "type (text)",
+      "wait (ms, default 1000)",
+      "screenshot"
+    ],
+    "action_format_example": "{\"type\": \"computer_call\", \"call_id\": \"call_002\", \"actions\": [{\"type\": \"click\", \"button\": \"left\", \"x\": 405, \"y\": 157}, {\"type\": \"type\", \"text\": \"penguin\"}], \"status\": \"completed\"}",
+    "output_format_example": "{\"type\": \"computer_call_output\", \"call_id\": \"call_002\", \"output\": {\"type\": \"computer_screenshot\", \"image_url\": \"data:image/png;base64,<BASE64>\", \"detail\": \"original\"}}",
+    "safety_notes": "A computer_call may carry pending_safety_checks: [{\"id\": \"cu_sc_...\", \"code\": \"malicious_instructions\" | \"irrelevant_domain\" | \"sensitive_domain\", \"message\": \"...\"}]. The checks must be handed to the end user for confirmation, and the SAME objects must be echoed back in the next computer_call_output under acknowledged_safety_checks: [{\"id\", \"code\", \"message\"}] (same level as call_id and output). Azure docs: \"You need to pass the safety checks back as acknowledged_safety_checks in the next request in order to proceed.\" Only one screenshot may be attached to a request that uses the computer tool.",
+    "streaming_notes": "Responses SSE semantic events: response.created, response.in_progress, response.output_item.added, response.output_item.done, response.output_text.delta, response.function_call_arguments.delta, response.completed, response.failed, response.incomplete, error. Keep streamed text provisional until response.completed; response.output_text.done only finalizes one text part. Background streams resume from the last saved event cursor.",
+    "prompt_cache_notes": "Prompt caching is automatic on Responses; cached token counts are reported in usage. The exact minimum cacheable prefix for the current models was not re-fetched on 2027-01-01 (historically 1,024 tokens) - verify in the OpenAI prompt-caching guide before relying on it.",
+    "recommended_resolution": "Azure example uses 1440x900 (DISPLAY_WIDTH 1440, DISPLAY_HEIGHT 900); OpenAI guide example uses a 1024x768 viewport. Always send detail: \"original\" to keep the coordinate space stable.",
+    "integration_pitfalls": [
+      "Dropping pending_safety_checks on the floor: the next request that omits acknowledged_safety_checks cannot proceed (the loop stalls or errors); always echo id + code + message verbatim inside the next computer_call_output.",
+      "Sending more than one image in a computer-tool request is rejected; send exactly one current screenshot per computer_call_output.",
+      "The model's output item is an actions ARRAY (possibly a batch, and the first call may contain only {\"type\": \"screenshot\"}); executing only actions[0] or assuming one action per turn loses work.",
+      "status: \"completed\" only means the model finished generating the call, not that the action ran; the client owns execution and verification.",
+      "Coordinates are in the screenshot's pixel space: with detail: \"original\" they are raw image pixels; if you resize before sending, rescale returned coordinates before injecting input."
+    ]
+  },
+  {
+    "id": "openai_decisions_api",
+    "provider": "OpenAI",
+    "model_or_tool_id": "gpt-6-luna via POST /v1/decisions (Decisions API, GA)",
+    "status": "verified_official",
+    "verified_at": "2027-01-01",
+    "source_urls": [
+      "https://developers.openai.com/api/docs/guides/decisions",
+      "https://developers.openai.com/api/reference/resources/decisions/methods/create"
+    ],
+    "api_surface": "POST https://api.openai.com/v1/decisions with {\"model\": \"gpt-6-luna\", \"input\": <string | message array>, \"questions\": [...]}. gpt-6-luna is the only currently supported model. GA (generally available).",
+    "models_seen_in_docs": [
+      "gpt-6-luna"
+    ],
+    "beta_header": null,
+    "coordinate_space": "Not applicable: the API returns typed judgements (probability / choice / score) over text, images and JSON evidence; it never emits click coordinates.",
+    "input_format": "input is a string or an ordered array of messages/tool calls/tool outputs. User messages accept text, images and JSON; developer/system messages accept input text only; assistant messages accept output text or refusals; tool outputs accept text and images matched by call_id. Content part types: input_text, input_image (base64 data URL or public https URL), input_json (data = JSON object/array, user role only). Files, audio, item references and file_id are NOT supported.",
+    "questions_schema": "Up to 400 questions per request. Each question: unique name, type, instructions (string, or array of input_text / input_image parts), plus type-specific fields. Types: predicate -> answer.probability (0-1); choice -> choices: [{\"value\", \"description\"}] and answer.choice + answer.probabilities[] + answer.confidence; score -> 2-10 ordered levels, answer.score = probability-weighted average of level indices. Answers array echoes each name; a refusal answer has type \"refusal\".",
+    "action_format_example": "{\"model\": \"gpt-6-luna\", \"input\": \"I was charged twice for my order.\", \"questions\": [{\"type\": \"choice\", \"name\": \"department\", \"instructions\": \"Which department should handle this complaint?\", \"choices\": [{\"value\": \"billing\", \"description\": \"Payments, invoices, and refunds.\"}, {\"value\": \"technical\", \"description\": \"Problems using the product.\"}, {\"value\": \"other\", \"description\": \"Requests outside these categories.\"}]}]}",
+    "response_example": "{\"answers\": [{\"type\": \"choice\", \"name\": \"department\", \"choice\": \"billing\", \"probabilities\": [{\"value\": \"billing\", \"probability\": 0.95}, {\"value\": \"technical\", \"probability\": 0.02}, {\"value\": \"shipping\", \"probability\": 0.01}, {\"value\": \"other\", \"probability\": 0.02}], \"confidence\": 0.93}]}",
+    "streaming_notes": "The captured docs describe a single typed response (answers array), not an SSE stream. Use the Responses API when you need token streaming or free-form generation.",
+    "prompt_cache_notes": "GA added prompt caching for shared input (discount for reused prefixes). The exact cache parameter names were not present in the captured section; check the guide anchor #reuse-shared-input-with-prompt-caching before implementing.",
+    "safety_notes": "Answers can be type \"refusal\". The model only selects among application-supplied options; OpenAI positions Decisions for cases where the application already knows every allowed action and its full parameters, and the application remains responsible for approval and execution. Include an \"other\" fallback choice and route it to human review.",
+    "integration_pitfalls": [
+      "Using it for open-ended generation: Decisions returns typed answers only (predicate/choice/score); use Responses API + Structured Outputs for object extraction or explanations.",
+      "Passing images by file_id or as files/audio: only base64 data URLs or public HTTP(S) URLs work, and files/audio/item references are unsupported.",
+      "Forgetting that the choice value itself is part of the prompt: changing a value string can change results even if the description is unchanged; use meaningful labels and keep them stable.",
+      "The question type is \"score\" (probability-weighted average of ordered level indices), not \"rating\"; there is no rating type.",
+      "A predicate answer is a probability, not a boolean: pick an explicit threshold and handle the refusal answer type."
+    ]
+  },
+  {
+    "id": "google_gemini_computer_use_interactions",
+    "provider": "Google (Gemini API)",
+    "model_or_tool_id": "computer_use tool on gemini-4-carbon / gemini-4-neon / gemini-helium / gemini-4-hydrogen / gemini-3.8-flash / gemini-3.5-flash-lite / gemini-3-flash-preview (Interactions API)",
+    "status": "verified_official",
+    "verified_at": "2027-01-01",
+    "source_urls": [
+      "https://ai.google.dev/gemini-api/docs/computer-use"
+    ],
+    "api_surface": "Interactions API: client.interactions.create(model=..., input=..., tools=[{\"type\": \"computer_use\", \"environment\": \"browser\" | \"mobile\" | \"desktop\", ...}], previous_interaction_id=...). google-genai Python SDK version 2.7.0 or higher. The 2027 docs do not use generateContent for computer use; the legacy gemini-2.5-computer-use-preview-10-2025 model was retired (third-party reports give 2026-07-28; deprecation page not fetched directly).",
+    "models_seen_in_docs": [
+      "gemini-4-carbon",
+      "gemini-4-neon",
+      "gemini-helium",
+      "gemini-4-hydrogen",
+      "gemini-3.8-flash",
+      "gemini-3.5-flash-lite",
+      "gemini-3-flash-preview"
+    ],
+    "beta_header": null,
+    "tool_declaration": "tools=[{\"type\": \"computer_use\", \"environment\": \"browser\"}]. Optional fields: enable_prompt_injection_detection (boolean, default false, requires Gemini 3.5 Flash-Lite or newer), disabled_safety_policies (e.g. [\"data_modification\"]), excluded_predefined_functions (e.g. [\"click\"]) to register custom HITL functions of type \"function\".",
+    "coordinate_space": "Normalized integers 0-999 (docs: parameters x, y are \"int (0-999)\"). No display size is declared: the model predicts coordinates scaled to the screen, and the client denormalizes with x_px = int(x / 1000 * screen_width), y_px = int(y / 1000 * screen_height).",
+    "function_names": {
+      "browser": ["click", "double_click", "triple_click", "middle_click", "right_click", "mouse_down", "mouse_up", "move", "type", "drag_and_drop", "wait", "press_key", "key_down", "key_up", "hotkey", "take_screenshot", "scroll", "go_back", "navigate", "go_forward"],
+      "mobile": ["open_app", "click", "list_apps", "wait", "go_back", "type", "drag_and_drop", "long_press", "press_key", "take_screenshot"],
+      "desktop": ["click", "double_click", "triple_click", "middle_click", "right_click", "mouse_down", "mouse_up", "move", "type", "drag_and_drop", "wait", "press_key", "key_down", "key_up", "hotkey", "take_screenshot", "scroll"]
+    },
+    "action_format_example": "{\"steps\": [{\"type\": \"function_call\", \"name\": \"click\", \"arguments\": {\"x\": 60, \"y\": 100, \"intent\": \"Open the menu\", \"safety_decision\": {\"explanation\": \"Must check check-box\", \"decision\": \"require_confirmation\"}}}]}",
+    "result_format_example": "{\"type\": \"function_result\", \"name\": \"click\", \"call_id\": \"<call_id>\", \"result\": [{\"type\": \"text\", \"text\": \"{\\\"url\\\": \\\"https://...\\\"}\"}, {\"type\": \"image\", \"data\": \"<BASE64>\", \"mime_type\": \"image/png\"}]}",
+    "parameter_details": "Coordinate args are x, y (int 0-999). type: text (str), press_enter (bool, default false). scroll: direction up|down|left|right, magnitude_in_pixels int 0-999 default 300. hotkey: keys List[str]. drag_and_drop: start_x, start_y, end_x, end_y. wait: seconds (default 1). navigate: url. Every action carries an intent string explaining the reasoning. Parallel function calls must each receive a function_result.",
+    "safety_notes": "safety_decision lives INSIDE the function_call arguments: {explanation, decision}. Decisions are allowed / require_confirmation / blocked. If require_confirmation, prompt the end user; if confirmed, set safety_acknowledgement: True in that action's result dict (merged into the result object, not a top-level field of function_result); if the user declines or the action is blocked, halt the loop. Built-in policy categories: FINANCIAL_TRANSACTIONS, SENSITIVE_DATA_MODIFICATION, COMMUNICATION_TOOL, ACCOUNT_CREATION, DATA_MODIFICATION, USER_CONSENT_MANAGEMENT, LEGAL_TERMS_AND_AGREEMENTS. Overrides are advisory: the model may still return require_confirmation, so always implement handling.",
+    "streaming_notes": "Interactions API streaming event names were not captured on 2027-01-01; verify in the Interactions streaming reference before implementing early action execution.",
+    "prompt_cache_notes": "Implicit caching for Gemini is model-dependent and was not captured in the computer-use page; verify in the Gemini caching guide. previous_interaction_id keeps the multi-turn state server-side, which is the primary context-reuse mechanism for this loop.",
+    "integration_pitfalls": [
+      "Legacy naming: the widely copied 2025-era names click_at / type_text_at / scroll_at / hover_at / key_combination / wait_5_seconds / search do NOT exist in the current docs; the current function names are click, type, scroll, move, hotkey, wait (plus drag_and_drop, go_back, go_forward, navigate).",
+      "The tool type is \"computer_use\" (snake_case) in the Interactions API, not \"computerUse\"; and the current docs describe Interactions (client.interactions.create), not generateContent.",
+      "Coordinates are 0-999 normalized ints, not pixels and not 0-1000: denormalize with x/1000*screen_width; off-by-one at 999 vs 1000 is harmless but treating them as pixels moves the click to the top-left corner.",
+      "safety_acknowledgement must be placed inside that action's result dict (the object serialized into result text) so the client echoes {\"url\": ..., \"safety_acknowledgement\": true}; dropping it or putting it at the top level of function_result is ignored.",
+      "Environment changes the action set: go_back / navigate / go_forward exist only for browser; open_app / list_apps / long_press only for mobile; desktop has neither set."
+    ]
+  },
+  {
+    "id": "bytedance_ui_tars_1_5_7b",
+    "provider": "ByteDance Seed",
+    "model_or_tool_id": "ByteDance-Seed/UI-TARS-1.5-7B (latest open checkpoint; UI-TARS-2 announced 2025-09-04 with a technical report, weights not released as of the sources checked)",
+    "status": "verified_official",
+    "verified_at": "2027-01-01",
+    "source_urls": [
+      "https://huggingface.co/ByteDance-Seed/UI-TARS-1.5-7B",
+      "https://github.com/bytedance/UI-TARS",
+      "https://raw.githubusercontent.com/bytedance/UI-TARS/main/codes/ui_tars/prompt.py",
+      "https://raw.githubusercontent.com/bytedance/UI-TARS/main/README_coordinates.md"
+    ],
+    "api_surface": "Open weights served by any OpenAI-compatible server (vLLM / SGLang / llama.cpp). The official post-processing package is `pip install ui-tars`; parse with ui_tars.action_parser.parse_action_to_structure_output(response, factor=1000, origin_resized_height=..., origin_resized_width=..., model_type=\"qwen25vl\") and parsing_response_to_pyautogui_code(...).",
+    "beta_header": null,
+    "coordinate_space": "0-1000 normalized grid (factor=1000 in the official parser), expressed relative to the smart_resize'd image (IMAGE_FACTOR=28) and mapped back to the original resolution with new_coordinate = (int(model_x / new_width * width), int(model_y / new_height * height)). The prompt does not state the range explicitly; the parser's factor=1000 is the authoritative convention.",
+    "prompt_template_excerpt": "You are a GUI agent. You are given a task and your action history, with screenshots. You need to perform the next action to complete the task.\n\n## Output Format\n```\nThought: ...\nAction: ...\n```\n\n## Action Space\n\nclick(point='<point>x1 y1</point>')\nleft_double(point='<point>x1 y1</point>')\nright_single(point='<point>x1 y1</point>')\ndrag(start_point='<point>x1 y1</point>', end_point='<point>x2 y2</point>')\nhotkey(key='ctrl c') # Split keys with a space and use lowercase. Also, do not use more than 3 keys in one hotkey action.\ntype(content='xxx') # ... If you want to submit your input, use \\n at the end of content.\nscroll(point='<point>x1 y1</point>', direction='down or up or right or left')\nwait() #Sleep for 5s and take a screenshot to check for any changes.\nfinished(content='xxx')\n\n## Note\n- Use {language} in `Thought` part.\n- Write a small plan and finally summarize your next action (with its target element) in one sentence in `Thought` part.\n\n## User Instruction\n{instruction}",
+    "action_format_example": "Thought: Click the Save button\nAction: click(point='<point>197 525</point>')",
+    "action_names": ["click", "left_double", "right_single", "drag", "hotkey", "type", "scroll", "wait", "finished", "long_press (MOBILE_USE)", "open_app (MOBILE_USE)", "press_home (MOBILE_USE)", "press_back (MOBILE_USE)"],
+    "streaming_notes": "Plain text generation (Thought / Action lines), not JSON tool calls; stream and parse the Action line after the thought completes. Use the GROUNDING template (Action only, no Thought) when you only need the grounding action.",
+    "prompt_cache_notes": "No vendor-side prompt cache; KV-cache reuse is up to your serving stack (llama.cpp / vLLM prefix caching). Keep the system prompt byte-stable for prefix-cache hits.",
+    "safety_notes": "Model card lists misuse risk (CAPTCHA solving), hallucination and compute cost as limitations. The repository explicitly warns that Qwen2.5-VL-based checkpoints use absolute coordinates and points to README_coordinates.md.",
+    "integration_pitfalls": [
+      "The UI-TARS template uses <point>x1 y1</point> inside click(point='...'), NOT the <|box_start|>(x,y)<|box_end|> or click(start_box='...') forms seen in some other Qwen-based forks; mixing templates produces unparseable actions.",
+      "Coordinates are relative to the smart_resize'd image (factor 28, min/max pixel budget), not raw screenshot pixels: convert back to original resolution before injecting input.",
+      "model_type=\"qwen25vl\" in the official parser switches to absolute-pixel handling for Qwen2.5-VL-derived checkpoints; using the wrong model_type silently mis-scales coordinates.",
+      "The released 7B checkpoint is tuned for general computer use, not game scenarios; the un-released 1.5 model is the one that tops the game tables on the model card."
+    ]
+  },
+  {
+    "id": "alibaba_qwen3_vl_series",
+    "provider": "Alibaba Qwen",
+    "model_or_tool_id": "Qwen3-VL series: Qwen3-VL-235B-A22B / 30B-A3B / 32B / 8B / 4B / 2B (Instruct and Thinking); DashScope OpenAI-compatible model name qwen3-vl-235b-a22b-instruct",
+    "status": "verified_official",
+    "verified_at": "2027-01-01",
+    "source_urls": [
+      "https://github.com/QwenLM/Qwen3-VL",
+      "https://qwen.ai/blog?id=99f0335c4ad9ff6153e517418d48535ab6d8afef",
+      "https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct"
+    ],
+    "api_surface": "Transformers (Qwen3VLForConditionalGeneration + AutoProcessor.apply_chat_template), vLLM/SGLang, or DashScope OpenAI-compatible endpoint https://dashscope.aliyuncs.com/compatible-mode/v1 with model qwen3-vl-235b-a22b-instruct. Chat template uses <|im_start|>, <|vision_start|><|image_pad|><|vision_end|>; add_vision_id=True prefixes Picture 1:, Video 1:.",
+    "beta_header": null,
+    "coordinate_space": "RELATIVE (normalized) coordinates. The official Qwen3-VL blog states 2D grounding moved from absolute coordinates to relative coordinates (\"2D grounding 从绝对坐标变为相对坐标\"), and the repo says \"Using relative position coordinates, it supports both boxes and points\". The Qwen ecosystem convention for this range is the 0-1000 integer grid; the GitHub page fetched on 2027-01-01 does not print the numeric range. CRITICAL GENERATION DIFFERENCE: Qwen2.5-VL outputs ABSOLUTE pixel coordinates; Qwen2-VL and Qwen3-VL output relative [0, 1000] (Qwen-VL-Skills ecosystem guide; Qwen2.5-VL Technical Report).",
+    "action_format_example": "{\"bbox_2d\": [x1, y1, x2, y2], \"label\": \"Save\"} and {\"point_2d\": [x, y]} for grounding (bbox_2d / point_2d key names follow Qwen-VL grounding tooling; the repo page itself only shows the prose request \"Report bbox coordinates in JSON format\"). GUI actions come from the dedicated Qwen-CUA checkpoint, see the qwen_cua entry.",
+    "action_names": ["grounding: bbox_2d / point_2d (JSON)", "agent tools: image_zoom_in_tool, search_tool", "GUI actions: see Qwen-CUA"],
+    "streaming_notes": "Standard OpenAI-compatible chat completions streaming (stream=True) on DashScope; Thinking variants emit reasoning content before the answer. Tool-call streaming for Qwen3-VL computer-use cookbooks was not captured on 2027-01-01.",
+    "prompt_cache_notes": "DashScope offers context caching for Qwen models; parameter names were not captured on 2027-01-01. Self-hosted serving gets prefix-cache reuse from vLLM/SGLang when the prompt prefix is byte-stable.",
+    "safety_notes": "Qwen3-VL is a general VLM; GUI agent safety (prompt injection, forbidden regions, approval) must be implemented by the runtime. Qwen-CUA's model card explicitly recommends isolated disposable environments and action validation.",
+    "integration_pitfalls": [
+      "Generation-dependent coordinate systems: Qwen2.5-VL absolute pixels vs Qwen3-VL relative 0-1000 (and Qwen2-VL relative). Reusing a Qwen2.5-VL post-processor for Qwen3-VL (or vice versa) is the single most common Qwen GUI bug.",
+      "The numeric range is not printed in the official repo README; always check the model card/cookbook for the exact checkpoint generation before assuming 0-1000 vs 0-1 vs pixels.",
+      "Thinking vs Instruct need different sampling defaults (Instruct: temperature 0.7, top_p 0.8, top_k 20; Thinking: temperature 0.6, top_p 0.95, top_k 20) and Thinking emits reasoning before the answer.",
+      "Qwen3.5 (Qwen3.5-397B-A17B, 2026-02) and Qwen3.8 (2026-08) are unified multimodal successors that drop the -VL suffix (secondary sources: ModelScope/FlagRelease notes, Baidu Baike); verify their grounding conventions separately - do not assume Qwen3-VL behaviour carries over."
+    ]
+  },
+  {
+    "id": "qwen_cua_xlangai",
+    "provider": "Alibaba Qwen Team + XLang Lab",
+    "model_or_tool_id": "xlangai/Qwen-CUA (397B total / 17B active MoE, Qwen3_5MoeForConditionalGeneration, Apache-2.0)",
+    "status": "verified_official",
+    "verified_at": "2027-01-01",
+    "source_urls": [
+      "https://huggingface.co/xlangai/Qwen-CUA",
+      "https://github.com/xlang-ai/Qwen-CUA",
+      "https://baike.baidu.com/item/Qwen-CUA/68456217"
+    ],
+    "api_surface": "Open weights served via vLLM or SGLang as an OpenAI-compatible endpoint (tp=8, --reasoning-parser qwen3, --trust-remote-code, context 262144). The reference demo supplies the computer_use function schema in the prompt and parses the raw XML response itself; do NOT enable a standard tool-call parser for that demo.",
+    "beta_header": null,
+    "coordinate_space": "Normalized 0..999 grid, independent of the actual screenshot resolution. Denormalize with x_px = x / 1000 * image_width, y_px = y / 1000 * image_height (per the Qwen-VL ecosystem convention; the model card states \"normalized 0..999 grid\").",
+    "action_format_example": "<tool_call>\n<function=computer_use>\n<parameter=action>\nleft_click\n</parameter>\n<parameter=coordinate>\n[500, 420]\n</parameter>\n</function>\n</tool_call>",
+    "action_names": ["key presses (press_key)", "key down / key up", "type text", "mouse move", "left_click", "right_click", "middle_click", "double_click", "triple_click", "drag", "vertical/horizontal scroll", "screenshot", "wait", "ask the user", "terminate with success or failure"],
+    "streaming_notes": "Raw XML tool_call inside normal text generation; reasoning separated by the qwen3 reasoning parser. Stream and wait for the closing </tool_call> before executing.",
+    "prompt_cache_notes": "The paper's scaffold keeps the 20 most recent screenshots active and folds older screenshots in blocks of 10 into a fixed textual placeholder while keeping reasoning and action history - this bounds image-heavy context growth and preserves a stable prefix for KV-cache reuse. Folding is runtime behaviour, not performed by the checkpoint or the server.",
+    "safety_notes": "Model card: can misread screenshots, click wrong targets, enter wrong text, mishandle state changes or falsely claim success; websites may contain prompt injection. Reference demo includes typed action validation, approval gates and replay artifacts; recommends isolated disposable environments and avoiding secrets/high-stakes workflows.",
+    "integration_pitfalls": [
+      "Output is XML (<function=computer_use><parameter=action>...), not JSON and not OpenAI tool_calls; enabling a standard tool-call parser in vLLM/SGLang consumes the XML and breaks the reference demo.",
+      "Coordinates are 0..999, not 0..1000 and not pixels: dividing by 1000 is the intended mapping.",
+      "The checkpoint is ~807 GB BF16; it needs tensor parallelism across 8 high-memory GPUs (H200-class) and current nightly builds of vLLM/SGLang for the qwen3_5_moe architecture.",
+      "Context folding (20 recent screenshots + 10-per-block placeholders) is client-side runtime behaviour you must implement; the server will not do it for you."
+    ]
+  },
+  {
+    "id": "moonshot_kimi_k3",
+    "provider": "Moonshot AI",
+    "model_or_tool_id": "kimi-k3 (Kimi K3, 2.8T parameters, 1M-token context, always-on thinking; platform docs; the Moonshot homepage also lists Kimi K3.1 Pro (2026-10-24) and Kimi K3.2 Flash (2026-12-22), whose docs were not fetched on 2027-01-01)",
+    "status": "verified_official",
+    "verified_at": "2027-01-01",
+    "source_urls": [
+      "https://platform.moonshot.cn/docs/guide/kimi-k3-quickstart",
+      "https://platform.kimi.com/docs/guide/kimi-k3-quickstart"
+    ],
+    "api_surface": "OpenAI-compatible Chat Completions at base_url https://api.moonshot.cn/v1 with model=\"kimi-k3\" (also served via Alibaba Cloud Model Studio as kimi-k3 / kimi-k3.1-pro / kimi-k3.1-pro-highspeed per Alibaba docs). Tools: standard OpenAI function tools; tool_choice=\"required\" forces at least one call; dynamic tool loading by placing tools on a system message with no content.",
+    "beta_header": null,
+    "coordinate_space": "Not applicable: Kimi K3 is a text + vision reasoning model with no native click-coordinate protocol. In NeuroCU it is a candidate for the text-LLM semantic brain (UIA tables in, TargetRef JSON out) or for vision understanding.",
+    "action_format_example": "{\"role\": \"assistant\", \"tool_calls\": [{\"id\": \"call_1\", \"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Beijing\\\"}\"}}]} then append {\"role\": \"tool\", \"tool_call_id\": \"call_1\", \"content\": \"...\"}; on multi-turn tool loops you MUST pass the complete assistant message back unchanged (including reasoning).",
+    "reasoning_and_limits": "Always thinking; top-level reasoning_effort low|high|max (default max). max_completion_tokens default 131072, maximum 1048576. temperature=1.0, top_p=0.95, n=1, presence_penalty=0, frequency_penalty=0 are fixed - do not send them. Vision input content must be an object array; public image URLs are NOT supported (use base64 data URL or ms://<file-id>). Structured output via response_format json_schema with strict: true; partial mode via an assistant message with partial=True.",
+    "streaming_notes": "stream=True returns reasoning increments in delta.reasoning_content and the final answer in delta.content (OpenAI-compatible SSE chunks). Both must be handled; reasoning is not part of content.",
+    "prompt_cache_notes": "Context caching is automatic for normal requests (no manual cache creation). prompt_cache_options.ttl supports \"5m\" (default) and \"1h\"; cache is stored in blocks so a partial block is billed as a miss; writes are charged once, hits are billed at the cached-input price.",
+    "safety_notes": "Moonshot offers an official tool gateway (Formula: /tools -> /fibers) with its own contract; treat web/GUI content as untrusted. No vendor computer-use safety checks exist here; NeuroCU's own gate applies.",
+    "integration_pitfalls": [
+      "Passing only message.content back in a tool loop: K3 requires the complete assistant message (including reasoning fields) to be replayed, otherwise multi-turn tool calling degrades or errors.",
+      "Sending temperature / top_p / penalties: they are fixed values and the docs say not to pass them explicitly.",
+      "Passing a public image URL: vision input rejects public URLs; use base64 data URLs or ms://<file-id> and keep content as an array of objects.",
+      "Forgetting that thinking is always on with reasoning_effort default max: latency and output tokens are dominated by reasoning unless you set reasoning_effort=\"low\" for simple decisions."
+    ]
+  },
+  {
+    "id": "deepseek_v4_api",
+    "provider": "DeepSeek",
+    "model_or_tool_id": "deepseek-flash (served by DeepSeek-V4.1-Flash-1214) and deepseek-v4-pro (DeepSeek-V4-Pro-0813)",
+    "status": "verified_official",
+    "verified_at": "2027-01-01",
+    "source_urls": [
+      "https://api-docs.deepseek.com/",
+      "https://api-docs.deepseek.com/quick_start/pricing"
+    ],
+    "api_surface": "OpenAI-format base_url https://api.deepseek.com (POST /chat/completions) and Anthropic-format base_url https://api.deepseek.com/anthropic. Both models support Tool Calls, Responses API, Anthropic API, JSON output and Chat Prefix Completion (beta); FIM completion (beta) is non-thinking mode only. Vision is supported on deepseek-flash only (not on deepseek-v4-pro).",
+    "beta_header": null,
+    "coordinate_space": "Not applicable: text reasoning + tool calling (plus vision on deepseek-flash) with no native click-coordinate protocol. Suitable for NeuroCU's text-LLM semantic brain.",
+    "action_format_example": "{\"model\": \"deepseek-flash\", \"messages\": [{\"role\": \"system\", \"content\": \"You are a helpful assistant.\"}, {\"role\": \"user\", \"content\": \"Hello!\"}], \"thinking\": {\"type\": \"enabled\"}, \"reasoning_effort\": \"high\", \"stream\": false}",
+    "reasoning_and_limits": "Thinking mode supports non-thinking and thinking (default thinking); switch with thinking: {\"type\": \"enabled\"} and tune with reasoning_effort. Context length 1M, maximum output 384K for both models. Legacy names deepseek-v4-flash and deepseek-v4-flash-vision-exp are still accepted but now route to DeepSeek-V4.1-Flash-1214 and bill at Flash prices.",
+    "streaming_notes": "stream=true returns OpenAI-compatible SSE chunks; with thinking enabled the reasoning stream is delivered in delta.reasoning_content (DeepSeek convention; see the thinking_mode guide) and the answer in delta.content. The raw SSE framing page was not fetched on 2027-01-01.",
+    "prompt_cache_notes": "Automatic context cache: input tokens are billed at a cache-hit price (off-peak $0.003 / peak $0.006 per 1M for deepseek-flash) vs cache-miss ($0.15 / $0.30). Off-peak is half of peak; peak hours are 01:00-04:00 and 06:00-10:00 UTC Monday-Friday excluding Chinese public holidays.",
+    "safety_notes": "No vendor computer-use safety checks; server-side web_search / fetch tool calls are billed as model tokens since 2026-11-18 12:00 Beijing time. NeuroCU's own approval gate applies to any critical action.",
+    "integration_pitfalls": [
+      "Assuming the older model names are current: use deepseek-flash or deepseek-v4-pro; the legacy deepseek-v4-flash / -vision-exp names still work but route to V4.1-Flash and bill at Flash prices.",
+      "Expecting vision on deepseek-v4-pro: only deepseek-flash supports vision; v4-pro is text-only.",
+      "Sending thinking parameters to a non-thinking-only path (FIM beta) or forgetting that thinking is the default mode, which changes latency and token accounting.",
+      "Using the Anthropic-format base_url with an OpenAI SDK (or vice versa): both exist, but the path prefix /anthropic and the wire schema differ."
+    ]
+  },
+  {
+    "id": "generic_openai_compatible_streaming",
+    "provider": "OpenAI-compatible ecosystem (OpenAI Responses + Chat Completions SSE)",
+    "model_or_tool_id": "stream=True server-sent events: Chat Completions chat.completion.chunk stream and Responses semantic event stream",
+    "status": "verified_official",
+    "verified_at": "2027-01-01",
+    "source_urls": [
+      "https://developers.openai.com/api/docs/guides/streaming-responses",
+      "https://developers.openai.com/api/reference/resources/responses/streaming-events",
+      "https://platform.moonshot.cn/docs/guide/kimi-k3-quickstart"
+    ],
+    "api_surface": "OpenAI Responses: client.responses.create(..., stream=True) yielding typed events. Chat Completions (OpenAI-compatible: OpenAI, Moonshot, DeepSeek, DashScope, vLLM, SGLang, llama.cpp): POST /v1/chat/completions with stream=true, response Content-Type text/event-stream.",
+    "beta_header": null,
+    "coordinate_space": "Not applicable (transport layer).",
+    "action_format_example": "Chat Completions SSE:\ndata: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hel\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"...\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]",
+    "responses_events": ["response.created", "response.in_progress", "response.output_item.added", "response.output_item.done", "response.output_text.delta", "response.function_call_arguments.delta", "response.completed", "response.failed", "response.incomplete", "error"],
+    "streaming_notes": "Responses streaming uses semantic events: listen for response.output_text.delta for text, response.function_call_arguments.delta for tool arguments, response.completed to finalize; keep streamed text provisional until response.completed; handle response.incomplete / response.failed / error separately; background streams resume from the last saved event cursor. Chat Completions streams `data: ` JSON chunks whose choices[0].delta carries content and/or reasoning_content, finish_reason on the last chunk, and the `data: [DONE]` sentinel (OpenAI-compatible convention; Kimi/DeepSeek docs confirm stream=True and delta.reasoning_content/content). Tool calls stream as delta.tool_calls fragments keyed by index (arguments arrive as partial JSON strings).",
+    "prompt_cache_notes": "Transport-neutral: caching is per provider. Keep the system prompt / tool definitions / leading images byte-stable across turns for prefix-cache hits (Anthropic 4 breakpoints, Kimi automatic 5m/1h TTL, DeepSeek automatic, OpenAI automatic, Gemini implicit).",
+    "safety_notes": "Transport-neutral. Early execution on the first complete action in a stream must still pass the runtime's own safety gate (approval, forbidden boxes, DryRun).",
+    "integration_pitfalls": [
+      "Treating each `data:` line as a complete JSON object when arguments are partial: tool-call arguments and Anthropic input_json_delta.partial_json arrive as fragments; accumulate until the block/tool call completes before parsing.",
+      "Ignoring the `data: [DONE]` sentinel and keep-alive comment lines (`: ping`), or assuming the stream ends only on socket close.",
+      "Finalizing on response.output_text.done instead of response.completed: done only finalizes one text part, not the whole response; response.incomplete / response.failed must be handled separately.",
+      "Reading only delta.content and dropping delta.reasoning_content: reasoning models (Kimi K3, DeepSeek thinking mode) put the chain of thought there, and some providers require it to be replayed on the next turn."
+    ]
+  }
+]
