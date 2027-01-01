@@ -22,6 +22,7 @@ the output report file are excluded from text scanning.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -48,10 +49,30 @@ PATTERNS: list[str] = [
 ]
 EXTRA_REGEX: list[tuple[str, re.Pattern[str]]] = [
     ("standalone_owner_handle", re.compile(r"(?<![A-Za-z])tian(?![A-Za-z])", re.IGNORECASE)),
+    ("qq_mail_address", re.compile(r"[A-Za-z0-9._%+-]+@qq\.(?:com|foxmail\.com)", re.IGNORECASE)),
+    ("cn_mobile_number", re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")),
+    ("cn_id_number_18", re.compile(r"(?<!\d)\d{17}[\dXx](?!\d)")),
+    ("wechat_raw_id", re.compile(r"\bwxid_[A-Za-z0-9_-]{4,}\b")),
+    ("windows_user_profile_path", re.compile(r"[A-Za-z]:[\\/]Users[\\/](?!Public\b|Default\b|username\b|Username\b|user\b|example\b)[^\\/\s\"'<>|]+", re.IGNORECASE)),
 ]
 
 # Local VCS / Python / virtualenv directories are normal on a developer machine
 # (and always ignored by git): prune them from traversal rather than failing.
+MEDIA_EXTS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".ico",
+    ".mp4", ".avi", ".mov", ".webm", ".mkv",
+    ".zip", ".7z", ".rar", ".tar", ".gz", ".pdf",
+    ".docx", ".xlsx", ".pptx", ".ttf", ".woff", ".woff2",
+}
+
+# Only these exact synthetic matplotlib benchmark chart files are allowed (path + exact SHA-256).
+# Never add screenshots, screen recordings or user captures to this whitelist.
+ALLOWED_MEDIA_SHA256 = {
+    "docs/benchmark_charts/01_arms_success_rate.png": "bd89fff1ee879c0546fa9e4a114f4170c9244dff1f7c8d2f0f08b584fab6ae5b",
+    "docs/benchmark_charts/02_secondary_metrics.png": "71513ee743efcff0c7bf496bf1872443ebc14cec99566e3f9121d08c75630e48",
+    "docs/benchmark_charts/03_difficulty_breakdown.png": "d6ba74d62946b37276324673e004f886fe04fe90117517eef78b55a833c96a3e"
+}
+
 SKIP_DIRS = {
     ".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
     ".venv", "venv", "node_modules", "build", "dist",
@@ -83,6 +104,7 @@ def main(argv: list[str] | None = None) -> int:
 
     hits: list[dict] = []
     forbidden_dirs: list[str] = []
+    forbidden_media: list[str] = []
     files_scanned = 0
 
     for dirpath, dirnames, filenames in os.walk(ROOT):
@@ -103,6 +125,11 @@ def main(argv: list[str] | None = None) -> int:
             if rel == SELF_REL:
                 continue
             raw = p.read_bytes()
+            if p.suffix.lower() in MEDIA_EXTS:
+                expected_sha = ALLOWED_MEDIA_SHA256.get(rel)
+                if not expected_sha or hashlib.sha256(raw).hexdigest() != expected_sha:
+                    forbidden_media.append(rel)
+                continue
             if not _is_probably_text(raw):
                 continue
             try:
@@ -121,7 +148,8 @@ def main(argv: list[str] | None = None) -> int:
                 })
 
     forbidden_dirs = sorted(set(forbidden_dirs))
-    all_pass = (len(hits) == 0 and len(forbidden_dirs) == 0)
+    forbidden_media = sorted(set(forbidden_media))
+    all_pass = (len(hits) == 0 and len(forbidden_dirs) == 0 and len(forbidden_media) == 0)
     report = {
         "all_pass": all_pass,
         "root": ".",
@@ -132,6 +160,8 @@ def main(argv: list[str] | None = None) -> int:
         "total_hits": sum(len(h["pattern_indices"]) + len(h["extra_checks"]) for h in hits),
         "hits": hits,
         "forbidden_dirs_found": forbidden_dirs,
+        "forbidden_media_files_found": forbidden_media,
+        "zero_screenshot_policy": "only whitelisted synthetic chart PNGs with exact SHA-256 allowed; all other images/videos/archives/binaries forbidden",
     }
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")

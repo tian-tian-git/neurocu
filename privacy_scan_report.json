@@ -2,10 +2,12 @@
   "all_pass": true,
   "root": ".",
   "files_scanned": 282,
-  "patterns_checked_count": 12,
+  "patterns_checked_count": 17,
   "forbidden_dir_names_count": 4,
   "total_files_with_hits": 0,
   "total_hits": 0,
   "hits": [],
-  "forbidden_dirs_found": []
+  "forbidden_dirs_found": [],
+  "forbidden_media_files_found": [],
+  "zero_screenshot_policy": "only whitelisted synthetic chart PNGs with exact SHA-256 allowed; all other images/videos/archives/binaries forbidden"
 }
