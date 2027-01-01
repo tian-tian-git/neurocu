@@ -19,16 +19,56 @@ _ROOT = Path(__file__).resolve().parents[1]
 
 
 def _powershell_pids() -> set[int]:
-    p = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, timeout=30)
-    out = p.stdout.decode("latin-1", errors="replace")
-    s = set()
-    for row in csv.reader(io.StringIO(out)):
-        if len(row) >= 2 and row[0].strip('"').lower() == "powershell.exe":
-            try:
-                s.add(int(row[1]))
-            except ValueError:
-                pass
-    return s
+    """只统计当前测试进程后代树中的 powershell.exe（纯 ctypes 快照，自身零子进程，不受系统其它守护进程干扰）。"""
+    if os.name != "nt":
+        return set()
+    import ctypes
+    from ctypes import wintypes
+
+    class PROCESSENTRY32(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", ctypes.c_long),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", ctypes.c_char * 260),
+        ]
+
+    kernel32 = ctypes.windll.kernel32
+    snap = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
+    if snap == wintypes.HANDLE(-1).value or snap == 0:
+        return set()
+    entries = []
+    try:
+        pe = PROCESSENTRY32()
+        pe.dwSize = ctypes.sizeof(PROCESSENTRY32)
+        ok = kernel32.Process32First(snap, ctypes.byref(pe))
+        while ok:
+            entries.append((int(pe.th32ProcessID), int(pe.th32ParentProcessID), pe.szExeFile.decode("mbcs", errors="replace").lower()))
+            ok = kernel32.Process32Next(snap, ctypes.byref(pe))
+    finally:
+        kernel32.CloseHandle(snap)
+
+    ppid_map = {pid: ppid for pid, ppid, _ in entries}
+    root = os.getpid()
+    out: set[int] = set()
+    for pid, ppid, name in entries:
+        if name != "powershell.exe":
+            continue
+        cur = ppid
+        seen = set()
+        while cur and cur not in seen:
+            if cur == root:
+                out.add(pid)
+                break
+            seen.add(cur)
+            cur = ppid_map.get(cur, 0)
+    return out
 
 
 @pytest.fixture(scope="module")
