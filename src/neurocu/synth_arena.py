@@ -371,6 +371,12 @@ def perceive_ego_compensated(
 
     est_prev = prev[hh:, :]
     est_next = nxt[hh:, :]
+    est_min_side = min(int(est_prev.shape[0]), int(est_prev.shape[1]))
+    feasible_m = max(0, (est_min_side - 9) // 2)
+    if step >= 1 and feasible_m > 0:
+        feasible_m = (feasible_m // int(step)) * int(step)
+    if m > feasible_m:
+        m = feasible_m
     shift = fovea_frame.estimate_global_shift(est_prev, est_next, max_shift=m, step=step)
     dx = int(shift["best_dx"])
     dy = int(shift["best_dy"])

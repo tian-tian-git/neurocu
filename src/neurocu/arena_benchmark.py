@@ -420,6 +420,16 @@ def format_markdown_report(report: dict) -> str:
     return "\n".join(lines)
 
 
+def _strip_extended_prefix(path: Path) -> Path:
+    """剥离 Windows 扩展长度/UNC 路径前缀，供仓库内落盘闸规范化比较。"""
+    text = str(path)
+    if text.startswith("\\\\?\\UNC\\"):
+        return Path("\\\\" + text[len("\\\\?\\UNC\\") :])
+    if text.startswith("\\\\?\\"):
+        return Path(text[len("\\\\?\\") :])
+    return path
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=DISCLAIMER)
     parser.add_argument("--seed", type=int, default=7)
@@ -428,9 +438,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     target: Path | None = None
-    repo_root = Path(__file__).resolve().parents[2]
+    repo_root = _strip_extended_prefix(Path(__file__).resolve().parents[2])
     if args.json_out:
-        target = Path(args.json_out).expanduser().resolve()
+        target = _strip_extended_prefix(Path(args.json_out).expanduser().resolve())
         if target.is_relative_to(repo_root):
             raise ValueError(f"拒绝向源码仓库内写入 benchmark 产物: {target}")
 

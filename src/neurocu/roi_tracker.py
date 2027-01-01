@@ -103,8 +103,21 @@ def track_target(
     if ego_shift is not None:
         pred_c = (anchor[0] + ego_shift[0], anchor[1] + ego_shift[1])
     elif auto_ego:
-        est = estimate_global_shift(prev_frame, next_frame, max_shift=24, step=2)
-        pred_c = (anchor[0] + est["best_dx"], anchor[1] + est["best_dy"])
+        prev_shape = getattr(prev_frame, "shape", None)
+        next_shape = getattr(next_frame, "shape", None)
+        too_small_for_ego = (
+            prev_shape is not None
+            and next_shape is not None
+            and len(prev_shape) >= 2
+            and len(next_shape) >= 2
+            and tuple(prev_shape[:2]) == tuple(next_shape[:2])
+            and min(int(prev_shape[0]), int(prev_shape[1])) <= 2 * 24 + 8
+        )
+        if too_small_for_ego:
+            pred_c = anchor
+        else:
+            est = estimate_global_shift(prev_frame, next_frame, max_shift=24, step=2)
+            pred_c = (anchor[0] + est["best_dx"], anchor[1] + est["best_dy"])
     else:
         pred_c = anchor
 

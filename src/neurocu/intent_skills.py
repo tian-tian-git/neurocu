@@ -198,7 +198,8 @@ def compile_skill(
         except ValueError as exc:
             raise ValueError(f"sub_action #{idx} invalid: {exc}") from None
         end_rel = max(ev.offset_ms for ev in evs)
-        if cursor + end_rel > duration_budget:
+        rounded_end = max(round(float(ev.offset_ms) + cursor, 4) for ev in evs)
+        if cursor + end_rel > duration_budget or rounded_end > duration_budget:
             raise ValueError("skill exceeds max_total_duration_ms budget")
         for ev in evs:
             all_events.append(

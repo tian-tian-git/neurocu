@@ -222,9 +222,13 @@ def redact_secrets(text: str, api_key: str | None = None) -> str:
     s = text if isinstance(text, str) else str(text)
     if api_key and len(api_key) >= 4:
         s = s.replace(api_key, "***REDACTED***")
-    s = re.sub(r"data:image/[^\s,;]+;base64,[A-Za-z0-9+/=_-]+", "<image_base64_omitted>", s)
+    s = re.sub(
+        r"data:image/[^\s,;]+;base64,(?:[A-Za-z0-9+/=_-]|\r?\n[ \t]*)+",
+        "<image_base64_omitted>",
+        s,
+    )
     s = re.sub(r"sk-[A-Za-z0-9_\-]{8,}", "***REDACTED***", s)
-    s = re.sub(r"Bearer\s+[A-Za-z0-9._\-]{8,}", "***REDACTED***", s)
+    s = re.sub(r"(?i)Bearer\s+[A-Za-z0-9._\-+/=]{8,}", "***REDACTED***", s)
     return s
 
 
@@ -242,10 +246,25 @@ def execute_chat(
 
     try:
         if transport is None:
+            import urllib.error
             import urllib.request
 
+            class _NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, headers, newurl):
+                    raise urllib.error.HTTPError(
+                        req.full_url,
+                        code,
+                        "redirect blocked by privacy policy",
+                        headers,
+                        fp,
+                    )
+
             http_req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-            with urllib.request.urlopen(http_req, timeout=policy.timeout_s) as resp:
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}),
+                _NoRedirect(),
+            )
+            with opener.open(http_req, timeout=policy.timeout_s) as resp:
                 status_code = int(resp.getcode())
                 resp_bytes = resp.read()
         else:

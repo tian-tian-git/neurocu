@@ -135,8 +135,17 @@ def _build_label(item: dict, redact_pii: bool) -> tuple[str, int]:
     name = item["name"]
     if _is_password(item):
         value = item["value"]
-        safe_name = name.replace(value, "••••") if value else name
+        variants = sorted(
+            {v for v in (value, value.strip(), _clean_ws(value)) if v},
+            key=len,
+            reverse=True,
+        )
+        safe_name = name
+        for variant in variants:
+            safe_name = safe_name.replace(variant, "••••")
         clean = _clean_ws(safe_name)
+        for variant in variants:
+            clean = clean.replace(variant, "••••")
         if len(clean) > 60:
             clean = clean[:59] + "…"
         label = f"{clean} [PWD]" if clean else "[PWD]"
