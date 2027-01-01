@@ -232,6 +232,79 @@ NeuroCU 不靠“自己说安全”，而是让独立红队智能体编写 **41 
 
 ---
 
+
+## 大众通用大模型 CU 与游戏感知全链路（v0.9.14–v0.9.22 新增模块协同）
+
+下面这条链路全部由本仓库内的纯函数/纯离线模块组成，**每一环都可脱离真实桌面在内存中测试与 DryRun**：
+
+```text
+[UIA / OCR / 模板 / VLM 各自给出的候选框]
+        │
+        ▼
+┌─────────────────────────────────────────────────────────────┐
+│ 视觉与多源感知层（纯本地计算）                                │
+│  fovea_frame（缩略/兴趣裁剪/全局平移估计）                    │
+│  roi_tracker（自运动先验锁定目标 · ZNCC 抗光照 · 防漂移）      │
+│  synth_arena.perceive_ego_compensated（伴随放电：扣掉镜头滚动）│
+└─────────────────────────────────────────────────────────────┘
+        │ 变化区域 / 兴趣点
+        ▼
+scene_digest 屏幕语义压缩（变化优先 · 硬字符预算 · 密码/PII 脱敏 · norm1000 坐标）
+        │ 紧凑摘要喂给视觉大模型
+        ▼
+vlm_gateway 隐私硬闸壳（默认仅 127.0.0.1/localhost/[::1] · 云端须 allow_cloud+https · 内存直编 PNG）
+        │ 解析模型 JSON 输出 → 9 类白名单动作 → 坐标映射回原分辨率
+        ▼
+intent_skills 高层技能编译（时间游标拼接多步动作 · 防超速间隔 · 事件数/总时长预算闸）
+        │ 生成 InputEvent 序列
+        ▼
+universal_input_plan.validate_schedule（防卡键按下/松开配对 + 时间单调全局终检）
+        │ 默认只产 DryRun 计划；执行器由调用方注入
+        ▼
+closed_loop_core.execute_and_verify（安全闸先行 0 回调 → 沙箱执行 → 反馈归因：
+    confirmed[local_ui_change / ego_viewport_shift] / not_executed / unexpected_region）
+```
+
+### 可运行的端到端 DryRun 小示例（零真实键鼠）
+
+```python
+from neurocu.scene_digest import summarize_scene
+from neurocu.intent_skills import compile_skill
+from neurocu.closed_loop_core import execute_and_verify
+
+# 1) 感知压缩：把变化区域附近的控件优先压缩成预算内文本（密码框 value 绝不出现）
+els = [{"name": "确认保存", "control_type": "ButtonControl", "bbox": (100, 80, 90, 32)}]
+digest = summarize_scene(els, change_boxes=[(100, 80, 90, 32)], budget_chars=300)
+assert len(digest["digest_text"]) <= 300 and "确认保存" in digest["digest_text"]
+
+# 2) 高层技能编译：多步点击游标拼接，通过全局防卡键配对校验
+skill = compile_skill({"kind": "click_points", "points": [(120, 90), (220, 90)]})
+assert skill["validation"]["ok"] is True and skill["real_input_sent"] is False
+
+# 3) 闭环归因安全闸：非法动作在观察与执行前直接拦截，回调调用次数严格为 0
+calls = {"obs": 0, "act": 0}
+def observe():
+    calls["obs"] += 1
+    raise AssertionError("不应被调用")
+def actuate(events):
+    calls["act"] += 1
+
+blocked = execute_and_verify({"type": "shell", "cmd": "echo hi"}, observe_fn=observe, actuate_fn=actuate)
+assert blocked["status"] == "blocked_invalid_plan" and calls == {"obs": 0, "act": 0}
+```
+
+### 合成游戏感知对照基准实测摘要（`--quick` 预览）
+
+运行 `python -B -m neurocu.arena_benchmark --seed 7 --quick`（在任意分辨率/无桌面环境下均可离线运行）可复现同组对照数字（纯镜头平移与目标速度设定来自固定 seed 合成靶场）：
+
+| 对照项 | 朴素基线 | NeuroCU 方法 |
+|---|---:|---:|
+| 按钮间隙诱饵误触率 | 1.0（强制最近吸附永不拒识） | **0.0**（精确几何拒识） |
+| 纯镜头平移平均 `changed_ratio`（假变化比例） | 0.5829 | **0.0**（自运动补偿后） |
+| 镜头滚动下运动目标平均定位误差 | 121.828 px | **3.83 px** |
+
+> 再次说明：上表是 **NeuroCU 自研合成靶场内部对照基准**（`BENCHMARK_NAME = NeuroCU-SynthArena-Internal-1.0`），用于隔离验证伴随放电自运动补偿与几何拒识机制本身的效果，**不是 OSWorld 等第三方官方榜单分数，也不代表真实商业游戏的通关率**。
+
 ## 深度文档导航（详版对标 · 架构导读 · 贡献指南）
 
 - [与主流 Computer Use 方案深度对比（含 KimiCU 专章）](docs/COMPARISON.md)：覆盖 KimiCU 与 OpenAI CUA/Operator、Anthropic Computer Use、UI-TARS、OS-Atlas、SeeClick、Microsoft UFO 的逐维对比、可核实来源链接、客观差异与取长补短改进方向；
@@ -454,6 +527,9 @@ python -B -m pytest tests -p no:cacheprovider
 # 自建 24 题三臂配对仿真基准（默认 25 轮 = 1800 episodes，输出到系统临时目录 neurocu/bench_v2/，非 OSWorld 官方分）
 python -B -m neurocu.bench_v2.run --rounds 25
 
+# 合成游戏感知对照基准预览（纯内存图像合成，离线约几秒，stdout 打印 Markdown 对比表，不写仓库文件）
+python -B -m neurocu.arena_benchmark --seed 7 --quick
+
 # 发布包隐私与目录洁净度自检（0 命中时退出码 0；自动跳过 .git、__pycache__ 等本地 VCS/缓存目录）
 # 加 --out 写入系统临时目录，避免改动仓库内已跟踪的 privacy_scan_report.json（去掉 --out 则默认写仓库根目录）
 python -B scripts/release_privacy_scan.py --out "$env:TEMP\neurocu_privacy_scan.json"
@@ -473,6 +549,11 @@ src/neurocu/
 ├── fovea_frame.py      # 中央凹缩略/兴趣裁剪/连通差分/全局自运动平移估计（纯 NumPy）
 ├── synth_arena.py      # 合成 2D 游戏世界与自运动补偿感知靶场（纯内存零截图）
 ├── vlm_gateway.py      # 视觉大模型接口隐私硬闸壳（默认仅本机回环、内存编码 PNG、动作安全计划）
+├── scene_digest.py     # 变化优先语义压缩（硬字符预算、密码/PII 脱敏、norm1000 坐标）
+├── intent_skills.py    # 多步高层技能时间游标拼接与预算闸（纯离线编译）
+├── closed_loop_core.py # 动作反馈归因闭环验证（伴随放电区分 UI 生效/镜头平移/无响应/远处误变）
+├── roi_tracker.py      # 自运动先验目标追踪（ZNCC 抗光照、歧义检测、防模板漂移）
+├── arena_benchmark.py  # 合成游戏感知对照基准与 CLI（一条命令离线复现）
 ├── runtime.py          # NeuroCU（NeuroRuntime）主编排闭环，默认 DryRunDriver
 ├── cli.py / __main__.py# doctor / scan / dry-demo 命令行入口
 ├── proprio/            # ctypes UIA COM 本体感觉、空间世界模型、TargetResolver（LRU 精确名称索引）
