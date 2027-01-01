@@ -342,6 +342,66 @@ MiniMax 红队继续扩大攻击面（52 个独立 POC，方向 A 27 个二次�
 ---
 
 > 自 v0.9.30 起，本轮 18 个漏洞场景已固化为永久回归测试 `tests/test_mm7_security_regression.py`（覆盖 Bearer RFC6750 字符集与 data URL 变体脱敏、零宽字符密码防绕过、硬链接路径闸、权重非负护栏、坐标 clamp 防溢出与校准参数护栏；测试默认禁止真实 socket 连接）。
+## 仿生视觉伺服与通用视觉闭环 CLI（v0.9.31–v0.9.33 新增）
+
+面向任意电脑、任意软件界面与游戏的两块直接可用模块：**默认 DryRun 零真实输入、默认零截图落盘、密钥只读环境变量**。
+
+### 1. 通用实机视觉闭环 CLI `live_vision_cli`（抓屏 → 中央凹缩略 → 隐私硬闸 VLM → 计划校验 → 干跑）
+
+无需任何模型服务即可先跑**纯内存离线自检**（不抓屏、不联网、不发真实键鼠、不写文件）：
+
+```bash
+python -m neurocu.live_vision_cli --selftest-mock --steps 2
+# 输出单行 JSON：
+# {"selftest": true, "completed": true, "real_input_sent": false, "mock_transport_calls": 2, "steps_run": 2, "network_sockets_used": 0, "screenshot_files_written": 0}
+```
+
+接本地 OpenAI 兼容视觉模型（Ollama / LM Studio，默认只放行 `127.0.0.1` / `localhost` 本机回环，未加 `--allow-real-input` 时全程 `DryRunDriver` 干跑）：
+
+```bash
+python -m neurocu.live_vision_cli --base-url http://127.0.0.1:11434/v1 --model qwen2.5vl:7b --goal "点击界面上的开始按钮" --steps 1
+```
+
+安全硬闸（未满足一律拒绝执行并返回非零退出码）：
+- **云端端点显式授权**：非本机地址必须显式传 `--allow-cloud` 且必须为 `https://`；API Key 只从环境变量读取（默认 `NEUROCU_VLM_API_KEY`，可用 `--api-key-env` 改名，**不提供 `--api-key` 命令行参数**），错误、`thought`、摘要全链脱敏。
+- **真实键鼠三重确认**：必须同时传 `--allow-real-input` 与非空 `--confirm-title-prefix "窗口标题前缀"`，且每个真实动作发送前复核当前前台窗口标题前缀，任何一次不匹配立即熔断整局（不发该动作）。
+- **打字默认拦截**：`type_text` 默认被策略跳过，需显式 `--allow-type-text` 才放行。
+- **零截图与源码目录保护**：默认不写任何 PNG；显式 `--save-debug-dir` 也只写中央凹缩略图，且拒绝写入仓库源码/仓库目录（含 `\\?\` 扩展路径前缀绕过与 NTFS 尾随空格/ADS 攻击防护，见 v0.9.33 修复）；`--report-out` 禁止图片后缀、ADS 冒号与保留设备名。
+
+### 2. 仿生视觉伺服 `visual_servo`（手眼协调闭环：游戏指针锁定、移动靶平滑追踪、未对准禁点）
+
+像人类「背侧流定位 + 小脑视觉伺服 + 平滑追踪眼动」一样小步逼近目标，绝不一次盲猜坐标点击。支持 `screen`（普通光标对准）与 `reticle`（FPS 指针锁定鼠标视角，只依据准星-目标视觉误差 `error_px` 发 `move_rel`）两种模式。
+
+```python
+import numpy as np
+from neurocu.visual_servo import BiomimeticServo, ServoConfig, locate_template_ncc
+
+# reticle 模式：模拟 FPS 指针锁定——光标不动，移动鼠标让目标误差收敛到容差内
+servo = BiomimeticServo(ServoConfig(mode="reticle", tolerance_px=4.0))
+error = np.array([180.0, -120.0])
+print("未收敛时点击闸放行吗？", servo.click_when_aligned()["allowed"])  # False（未对准绝不点击）
+
+for _ in range(30):
+    step = servo.step({"error_px": (float(error[0]), float(error[1]))})
+    if step["action"] is not None:
+        # step["action"] 始终是经 plan_and_validate 校验的 {"type": "move_rel", "dx": ..., "dy": ...}
+        error = error - np.array([step["dx"], step["dy"]], dtype=float)
+    if step["converged"]:
+        break
+
+print("伺服结果:", step["status"], "收敛:", step["converged"])
+print("收敛后点击闸:", servo.click_when_aligned())
+
+# 无 UIA 游戏画面小图标定位（纯 numpy：积分图方差 + FFT 粗搜 + 分块精修，1080p 百毫秒级）
+# res = locate_template_ncc(frame_rgb, template_rgb, min_score=0.65, search_stride=2)
+# if res["found"]:
+#     cx, cy = res["center"]  # 命中中心像素坐标
+```
+
+内置 7 大仿生机理：平滑追踪一阶低通与移动目标速度前馈、韦伯-费希纳远近增益调度（远大步/近微调）、伴随放电过冲阻尼、振荡符号反转检测与阻尼收敛（`oscillation_settled`）、发散增长熔断锁存（`diverged`）、遮挡宽限原地保持绝不点击（`holding_occluded` → `target_lost` 锁存）、迭代与总 tick 双重预算上限。模块本身**零网络、零 OS 输入、零截图写盘**，所有返回值均可直接 `json.dumps`。
+
+---
+
 ## 深度文档导航（详版对标 · 架构导读 · 贡献指南）
 
 - [与主流 Computer Use 方案深度对比（含 KimiCU 专章）](docs/COMPARISON.md)：覆盖 KimiCU 与 OpenAI CUA/Operator、Anthropic Computer Use、UI-TARS、OS-Atlas、SeeClick、Microsoft UFO 的逐维对比、可核实来源链接、客观差异与取长补短改进方向；
@@ -623,6 +683,8 @@ src/neurocu/
 ---
 
 ## 安全与伦理声明
+
+- 安全政策与漏洞报告渠道见根目录 [`SECURITY.md`](SECURITY.md)：欢迎通过仓库 **Security → Report a vulnerability** 私下报告问题（请勿公开披露未修复漏洞细节）。
 
 > 安全漏洞私有报告渠道、默认安全架构与四轮对抗红队完整详情见官方安全政策：[SECURITY.md](SECURITY.md)。
 
