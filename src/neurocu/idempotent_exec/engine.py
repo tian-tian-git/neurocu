@@ -16,9 +16,43 @@ from .types import (
 
 
 def _strict_equal(actual: Any, expected: Any) -> bool:
-    """类型严格的相等：拒绝 bool 与 int 互判相等（Python 中 True == 1 会导致探针误判）。"""
+    """类型严格的递归相等：拒绝 bool 与 int 互判相等（Python 中 True == 1 会导致探针误判）。
+
+    dict / list / tuple / set 逐层递归比较，嵌套容器内的 bool/int 同样严格分离；
+    标量保持 ``actual == expected``（保留 1.0 == 1 的数值等价语义）。
+    """
     if isinstance(actual, bool) or isinstance(expected, bool):
         return isinstance(actual, bool) and isinstance(expected, bool) and actual == expected
+    if isinstance(actual, dict) or isinstance(expected, dict):
+        if not (isinstance(actual, dict) and isinstance(expected, dict)):
+            return False
+        if len(actual) != len(expected):
+            return False
+        remaining = list(expected.keys())
+        for k in actual.keys():
+            hit = next((i for i, ek in enumerate(remaining) if _strict_equal(k, ek)), None)
+            if hit is None:
+                return False
+            ek = remaining.pop(hit)
+            if not _strict_equal(actual[k], expected[ek]):
+                return False
+        return True
+    if isinstance(actual, (list, tuple)) or isinstance(expected, (list, tuple)):
+        if type(actual) is not type(expected):
+            return False
+        if len(actual) != len(expected):
+            return False
+        return all(_strict_equal(a, e) for a, e in zip(actual, expected))
+    if isinstance(actual, (set, frozenset)) or isinstance(expected, (set, frozenset)):
+        if type(actual) is not type(expected) or len(actual) != len(expected):
+            return False
+        remaining = list(expected)
+        for a in actual:
+            hit = next((i for i, e in enumerate(remaining) if _strict_equal(a, e)), None)
+            if hit is None:
+                return False
+            remaining.pop(hit)
+        return True
     return actual == expected
 
 

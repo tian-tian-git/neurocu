@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -46,19 +47,30 @@ _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
 # ---------------------------------------------------------------------------
 # 纯工具函数
 # ---------------------------------------------------------------------------
+def _normalize_key_text(key: str) -> str:
+    """键名归一化：Unicode NFKC（全角/兼容字符折叠）→ 剔除 Cf 格式字符（ZWSP/BOM/RLO 等）→ lower。
+
+    与 telemetry.recorder._secret_match_key 同口径，防止全角或不可见字符绕过敏感键脱敏。
+    """
+    s = unicodedata.normalize("NFKC", str(key))
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Cf")
+    return s.lower()
+
+
 def _compact_key(key: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "", str(key).lower())
+    return re.sub(r"[^a-z0-9]+", "", _normalize_key_text(key))
 
 
 def is_sensitive_key(key: str, markers: Sequence[str] = DEFAULT_SENSITIVE_MARKERS) -> bool:
-    """键名（lower / 去分隔符后）包含任一敏感标记子串即视为敏感。
+    """键名（NFKC + 去 Cf + lower / 去分隔符后）包含任一敏感标记子串即视为敏感。
 
-    同时覆盖 camelCase 与连字符写法：api_key 标记可命中 apiKey、x-api-key 等键名。
+    同时覆盖 camelCase、连字符、点分、全角与零宽字符变体写法：api_key 标记可命中
+    apiKey、x-api-key、api.key、ａｐｉ＿ｋｅｙ、pass\u200bword 等键名。
     """
-    lowered = str(key).lower()
+    lowered = _normalize_key_text(key)
     compact = _compact_key(lowered)
     for m in markers:
-        ms = str(m).lower()
+        ms = _normalize_key_text(m)
         if ms in lowered:
             return True
         mc = _compact_key(ms)

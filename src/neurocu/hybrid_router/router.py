@@ -28,8 +28,8 @@ def _img_box_to_logical(
 ) -> Rect:
     """原图像素 ``[x1, y1, x2, y2]`` -> 逻辑屏幕 ``Rect``（角点 floor/ceil 外包，无小框塌缩）。"""
     s = float(render_scale)
-    if s <= 0:
-        raise ValueError("render_scale must be positive")
+    if not math.isfinite(s) or s <= 0:
+        raise ValueError("render_scale must be positive and finite")
     ox, oy = float(screen_offset[0]), float(screen_offset[1])
     x1 = int(math.floor(ox + float(box[0]) / s))
     y1 = int(math.floor(oy + float(box[1]) / s))
@@ -141,8 +141,8 @@ class HybridGroundingRouter:
         budget_ms = self.budget_ms if raw_budget is None else float(raw_budget)
         deadline = t0 + max(0.0, budget_ms) / 1000.0
         render_scale = float(ctx.get("render_scale", 1.0))
-        if render_scale <= 0:
-            raise ValueError("render_scale must be positive")
+        if not math.isfinite(render_scale) or render_scale <= 0:
+            raise ValueError("render_scale must be positive and finite")
         screen_offset = tuple(ctx.get("screen_offset", (0, 0)))
         pstats = getattr(self.ocr_provider, "stats", {})
         calls0 = pstats.get("calls", 0)
@@ -180,11 +180,23 @@ class HybridGroundingRouter:
         else:
             uia_error = ""
         node, status = resolve_unique_uia(nodes, query, role_hint, ctx)
-        if status == "hit" and node is not None:
-            b = node.bbox
-            return _finish(True, int(round(b.cx)), int(round(b.cy)), b.as_xyxy(),
-                           "uia", 1.0, "uia_exact_unique", "uia", node.name)
         uia_reason = "uia_" + status + (("_error:" + uia_error) if uia_error else "")
+        if status == "hit" and node is not None:
+            valid_bbox = False
+            try:
+                b = node.bbox
+                coords = (b.x, b.y, b.w, b.h)
+                numeric = all(
+                    isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+                    for v in coords
+                )
+                valid_bbox = bool(numeric and float(b.w) > 0 and float(b.h) > 0)
+            except Exception:  # noqa: BLE001 - 损坏 bbox 不崩溃，降级后续通道
+                valid_bbox = False
+            if valid_bbox:
+                return _finish(True, int(round(b.cx)), int(round(b.cy)), b.as_xyxy(),
+                               "uia", 1.0, "uia_exact_unique", "uia", node.name)
+            uia_reason = "uia_invalid_bbox"
 
         # ---------------- 预算与抓屏检查 ----------------
         if time.perf_counter() >= deadline:
@@ -238,8 +250,14 @@ class HybridGroundingRouter:
             return _finish(False, -1, -1, None, "exhausted", 0.0,
                            "budget_exhausted_before_foveal", "none", "")
         self.stats["tier_attempts"]["tier3_foveal"] += 1
-        foveal_res = self.foveal.search(query, bytes(screen_png_bytes), coarse,
-                                        deadline=deadline, near_point=near_img)
+        try:
+            foveal_res = self.foveal.search(query, bytes(screen_png_bytes), coarse,
+                                            deadline=deadline, near_point=near_img)
+        except Exception as exc:  # noqa: BLE001 - 畸形截屏/解码异常不得逃逸出路由
+            return _finish(False, -1, -1, None, "exhausted", 0.0,
+                           uia_reason + ("|tier2_error" if tier2_error else "")
+                           + f"|foveal_error:{type(exc).__name__}|建议交回慢脑VLM规划或人工",
+                           "none", "")
         if foveal_res["found"]:
             rect = _img_box_to_logical(foveal_res["bbox"], render_scale, screen_offset)
             return _finish(True, int(round(rect.cx)), int(round(rect.cy)), rect.as_xyxy(),

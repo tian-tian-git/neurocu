@@ -105,7 +105,7 @@
 
 | 指标 | 实测结果 | 条件与口径说明 |
 |---|---|---|
-| **全量单元/集成测试** | **3071 passed，0 failed，0 errors**（v0.9.19 自运动先验视觉目标追踪器后发布目录实测复跑） | `python -B -m pytest tests -p no:cacheprovider` |
+| **全量单元/集成测试** | **3071 passed，0 failed，0 errors**（v0.9.20 合入 MM5 第三轮安全红队 6 个补丁后发布目录实测复跑） | `python -B -m pytest tests -p no:cacheprovider` |
 | **WinUI 记事本 UIA 设值** | NeuroCU `invoke_control(use_value=True)` **53.8 ms** vs KimiCU `set_value` **240 ms**（约快 **4.5 倍**） | 2027-01-01 同机实测；NeuroCU 为本地直接调用，KimiCU 含 MCP 工具链路开销，非官方基准 |
 | **文本追加正确性** | 原值 + 追加文本**精确落盘一致**（磁盘字节比对通过） | 对比 KimiCU 追加变前缀（`'_KimiTyped_456KimiCU_SetValue_123'`）的实测问题；详见对比文档 |
 | **真实记事本安全三件套** | **3/3 pass**（精确末尾追加、未确认覆盖被拦截且原文不变、确认覆盖后磁盘精确一致） | `scripts/verify_adaptive_notepad.py` 真实独立记事本实例验收，自动安全清理本测试窗口 |
@@ -206,6 +206,29 @@ NeuroCU 不靠“自己说安全”，而是让独立红队智能体编写 **41 
 - **fail-closed 意图白名单**：任何不在支持白名单内或含破坏性的意图一律返回 `forbidden_blocked=True` 且 `steps=[]`；
 - **UIA 元素解析**：传入主树 `proprio` 风格元素列表（或 dict/dataclass 模拟元素，兼容主树 `BBox`），`resolve_role_point` 按候选规则优先级与最小叶子面积确定目标控件中心坐标（找不到给确定性 fallback 并写 `warnings`）；
 - **审计脱敏与确定性**：`PlanBundle.to_dict()` 供执行器使用，`redacted_dict()` 将文本字段替换为 `<text len=N>` 长度占位，即使输入含密码/口令也不在导出审计中泄露；同输入多次生成 JSON 字节完全一致。统一入口：`from neurocu.win_adapters import build_app_plan`。
+
+---
+
+
+## MM5 第三轮安全红队：补丁二次反打与新边界（14 个攻破 → 51/51 全拦截）
+
+本轮由 MiniMax 红队在离线沙箱中对「R4 补丁二次反打变体」与「路由/解析/OCR/CDP 新边界」发起 **51 个独立 POC** 攻击，再由监工在发布代码副本上独立复现验证：
+
+| 指标 | 未打补丁（v0.9.19 发布代码副本实测） | 应用本轮 6 个补丁后（实测） |
+|---|---:|---:|
+| POC 总数 | 51 | 51 |
+| 成功攻破 `VULNERABLE_REPRODUCED` | **14**（P0 2 / P1 5 / P2 7） | **0** |
+| 安全拦截 `BLOCKED_SAFE` | 37 | **51** |
+| 测试自身异常 `ERROR_IN_POC` | 0 | **0** |
+
+六个补丁（修改 7 个源码文件，严格应用器 0 fuzz 应用）：
+
+1. **`drivers/adaptive_input.py`**：修复 hwnd 白名单 TOCTOU 二次反打（P0：守卫通过后同一可变 `target_el.hwnd` 属性翻转导致写入/点击非白名单窗口）——守卫通过后锁定不可变目标句柄快照并贯穿 UIA/Win32 调用，非整数/非有限 hwnd（NaN/Inf）统一拒绝为 `PermissionError`。
+2. **`working_memory/types.py`**：敏感键名识别先做 Unicode **NFKC 归一**，堵住全角伪装键（`ｐａｓｓｗｏｒｄ`、`ＴＯＫＥＮ`、`ａｐｉ＿ｋｅｙ`）绕过工作记忆脱敏导致明文落盘。
+3. **`idempotent_exec/engine.py`**：探针与后置条件改为**递归严格类型相等**（嵌套 dict/list 内 `True` 与 `1` 不再互判相等），堵住幂等探针把未真正生效的写入误判为已完成而跳过执行。
+4. **`proprio/resolver.py`**：`TargetResolver` 的 `_by_index` 拒绝布尔与分数强转索引（`True`/`1.5` 不再误命中第 1 个按钮），`_by_bbox` 拒绝零宽/负宽退化框并规范错误抛出。
+5. **`hybrid_router/router.py`**：Tier1 UIA 畸形非有限 bbox、Tier3 畸形图像输入与 `Inf` 渲染缩放增加有限性/有效性防护，异常按契约安全降级或拒绝而非未捕获崩溃或塌缩 `(0,0)` 假命中。
+6. **`ocr/grounding.py`、`ocr/types_def.py`**：修复显式 `scale=1.0` 被误判为未传而回落 `ocr_result.scale`（导致点击坐标整体缩半）的覆盖逻辑，并拒绝 `NaN`/`Inf` 缩放系数产生退化 `BBox(0,0,0,0)`。
 
 ---
 
@@ -421,7 +444,7 @@ python -m pytest tests -p no:cacheprovider
 python -B -m pytest tests -p no:cacheprovider
 ```
 
-最新干净目录全量实测最后一行原文：`3071 passed in 94.51s (0:01:34)`（0 failed、0 errors；不同机器与负载下耗时会自然波动，以你本地实际输出为准）。测试临时文件统一写入操作系统临时目录下的 `neurocu_pytest/`，不会写入源码目录；浏览器 CDP 测试需要本机在标准安装路径装有 Chrome 或 Edge（本次验证环境已具备）。
+最新干净目录全量实测最后一行原文：`3071 passed in 101.45s (0:01:41)`（0 failed、0 errors；不同机器与负载下耗时会自然波动，以你本地实际输出为准）。测试临时文件统一写入操作系统临时目录下的 `neurocu_pytest/`，不会写入源码目录；浏览器 CDP 测试需要本机在标准安装路径装有 Chrome 或 Edge（本次验证环境已具备）。
 
 > 桌面会话提示：`tests/test_proprio_drivers.py` 中 `TestRealIsolatedDesktop` 等少量集成测试需要**本机交互式桌面会话**来显示独立自测窗口，个别 CLI `dry-demo` 测试也会只读扫描当前前台窗口的 UIA 控件。请在本机正常桌面终端运行全量测试；在无头服务器、非交互远程会话或同时运行其他会抢占前台窗口的自动化程序时，这几项桌面集成测试可能超时或匹配不到目标控件（此时单独用 `python -m pytest tests --ignore=tests/test_proprio_drivers.py` 可先跑纯离线部分）。
 

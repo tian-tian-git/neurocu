@@ -119,6 +119,27 @@ def _finite_xy(x: Any, y: Any) -> bool:
         return False
 
 
+class _PinnedHwndTarget:
+    """把目标控件的 hwnd 固定在守卫核验时刻的只读代理（防守卫后属性被翻转的 TOCTOU）。
+
+    其余属性（automation_id/name/bbox/patterns/runtime_id...）全部透传原对象，
+    保证 proprio.invoke_control / read_value 等调用方看到的仍是同一控件。
+    """
+
+    __slots__ = ("_target", "_hwnd")
+
+    def __init__(self, target: Any, hwnd: int) -> None:
+        object.__setattr__(self, "_target", target)
+        object.__setattr__(self, "_hwnd", int(hwnd))
+
+    @property
+    def hwnd(self) -> int:
+        return self._hwnd
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._target, name)
+
+
 class AdaptiveInputDriver(Driver):
     """多通道自适应文本/点击驱动：UIA → WM_CHAR/Win32 消息 →（可选关闭的）硬件 SendInput。"""
 
@@ -330,6 +351,48 @@ class AdaptiveInputDriver(Driver):
             raise PermissionError(
                 f"adaptive_input refused: {role} hwnd={int(hwnd or 0)} is not within any whitelisted window title"
             )
+
+    @staticmethod
+    def _coerce_hwnd(raw: Any, role: str) -> int:
+        """把 hwnd 归一化为非负整数：None/False/空串视为 0（无句柄）；
+        bool/非数值/NaN/Inf/非整浮点/负数一律 fail-closed 抛 PermissionError（零动作）。"""
+        if raw is None or raw is False or raw == "":
+            return 0
+        if isinstance(raw, bool):
+            raise PermissionError(
+                f"adaptive_input refused: {role} hwnd={raw!r} is not a valid integer handle"
+            )
+        try:
+            f = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            raise PermissionError(
+                f"adaptive_input refused: {role} hwnd={raw!r} is not a valid integer handle"
+            ) from None
+        if not math.isfinite(f) or f != int(f) or f < 0 or f > 0xFFFFFFFFFFFFFFFF:
+            raise PermissionError(
+                f"adaptive_input refused: {role} hwnd={raw!r} is not a valid integer handle"
+            )
+        return int(f)
+
+    @classmethod
+    def _read_hwnd(cls, obj: Any, role: str) -> int:
+        """读取并归一化 obj.hwnd；属性读取异常同样归一为 PermissionError（fail-closed）。"""
+        if obj is None:
+            return 0
+        try:
+            raw = getattr(obj, "hwnd", 0)
+        except Exception as exc:  # noqa: BLE001
+            raise PermissionError(
+                f"adaptive_input refused: {role} hwnd read failed: {type(exc).__name__}"
+            ) from None
+        return cls._coerce_hwnd(raw, role)
+
+    @staticmethod
+    def _pin_target(target: Optional[Any], hwnd: int) -> Optional[Any]:
+        """为非 None 目标套上 hwnd 固定代理，后续所有读取都只用守卫时核验过的句柄。"""
+        if target is None or isinstance(target, _PinnedHwndTarget):
+            return target
+        return _PinnedHwndTarget(target, int(hwnd))
 
     def _resolve_target(self, main_hwnd: int, target_el: Optional[Any], edit_hwnd: Optional[int]) -> Optional[Any]:
         if target_el is not None:
@@ -626,15 +689,28 @@ class AdaptiveInputDriver(Driver):
 
         self._guard_real(main_hwnd)  # 白名单不符直接抛 PermissionError（零动作）
 
-        # 目标/编辑子句柄必须属于白名单窗口家族：防用白名单 main_hwnd 夹带非白名单 edit_hwnd/target_el 写入敏感窗口
-        if edit_hwnd:
-            self._guard_dest(int(edit_hwnd), "edit_hwnd")
-        if target_el is not None and getattr(target_el, "hwnd", 0):
-            self._guard_dest(int(target_el.hwnd), "target_el.hwnd")
-        target = self._resolve_target(main_hwnd, target_el, edit_hwnd)
-        if target is not None and not edit_hwnd and getattr(target, "hwnd", 0):
-            self._guard_dest(int(target.hwnd), "target.hwnd")
-        hwnd_hint = int(edit_hwnd or (getattr(target, "hwnd", 0) if target else 0) or main_hwnd or 0)
+        # 目标/编辑子句柄必须属于白名单窗口家族：防用白名单 main_hwnd 夹带非白名单 edit_hwnd/target_el 写入敏感窗口。
+        # 先一次性归一化并核验（NaN/Inf/非法类型统一 PermissionError），再固定目标 hwnd 快照，防守卫后属性翻转 TOCTOU。
+        edit_hwnd_val = self._coerce_hwnd(edit_hwnd, "edit_hwnd") if edit_hwnd is not None else 0
+        if edit_hwnd_val:
+            self._guard_dest(edit_hwnd_val, "edit_hwnd")
+        el_hwnd_val = self._read_hwnd(target_el, "target_el.hwnd") if target_el is not None else 0
+        if el_hwnd_val:
+            self._guard_dest(el_hwnd_val, "target_el.hwnd")
+        edit_hwnd = edit_hwnd_val or None
+        pinned_target_el = self._pin_target(target_el, el_hwnd_val) if target_el is not None else None
+        target = self._resolve_target(main_hwnd, pinned_target_el, edit_hwnd)
+        if target is not None:
+            if isinstance(target, _PinnedHwndTarget):
+                target_hwnd_val = target.hwnd
+            else:
+                target_hwnd_val = self._read_hwnd(target, "target.hwnd")
+            if target_hwnd_val and not edit_hwnd:
+                self._guard_dest(target_hwnd_val, "target.hwnd")
+            target = self._pin_target(target, target_hwnd_val)
+        else:
+            target_hwnd_val = 0
+        hwnd_hint = int(edit_hwnd or target_hwnd_val or main_hwnd or 0)
         old_text = self._read_text_best(target, edit_hwnd, main_hwnd)
         attempts: list[dict[str, Any]] = []
 
@@ -827,7 +903,9 @@ class AdaptiveInputDriver(Driver):
         verify_fn: Optional[Callable] = None,
     ) -> MotorResult:
         started = time.perf_counter()
-        dest_hwnd = int(target_hwnd or (getattr(target_el, "hwnd", 0) if target_el else 0) or main_hwnd or 0)
+        explicit_dest = self._coerce_hwnd(target_hwnd, "target_hwnd") if target_hwnd is not None else 0
+        el_hwnd_val = self._read_hwnd(target_el, "target_el.hwnd") if target_el is not None else 0
+        dest_hwnd = int(explicit_dest or el_hwnd_val or main_hwnd or 0)
         act = MotorAction(ActionType.CLICK, meta={"main_hwnd": int(main_hwnd or 0), "target_hwnd": dest_hwnd})
         self.history.append(act)
 
@@ -839,10 +917,12 @@ class AdaptiveInputDriver(Driver):
             )
 
         self._guard_real(main_hwnd)
-        if target_el is not None and getattr(target_el, "hwnd", 0):
-            self._guard_dest(int(target_el.hwnd), "target_el.hwnd")
+        if el_hwnd_val:
+            self._guard_dest(el_hwnd_val, "target_el.hwnd")
         if dest_hwnd:
             self._guard_dest(int(dest_hwnd), "dest_hwnd")
+        if target_el is not None:
+            target_el = self._pin_target(target_el, el_hwnd_val)
         attempts: list[dict[str, Any]] = []
 
         # 1) UIA Invoke（给了 target_el 时）

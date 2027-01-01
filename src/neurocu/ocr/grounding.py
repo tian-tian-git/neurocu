@@ -32,19 +32,20 @@ def is_screen_mapped(ocr_result: Any) -> bool:
     return origin is not None or abs(scale - 1.0) > 1e-9
 
 
-def effective_scale(ocr_result: Any, scale: float = 1.0) -> float:
+def effective_scale(ocr_result: Any, scale: Optional[float] = None) -> float:
     """求图像像素 -> 屏幕逻辑像素的逆缩放分母。
 
-    显式传入的 ``scale`` 优先；否则沿用 ``ocr_result.scale``（须 > 0）。
+    显式传入的 ``scale`` 优先（含显式 1.0，默认 None 表示未传）；
+    否则沿用 ``ocr_result.scale``（须为正有限数，NaN/Inf 一律 ValueError）。
     """
-    s = float(scale)
-    if s <= 0:
-        raise ValueError("scale must be positive")
-    if abs(s - 1.0) > 1e-9:
+    if scale is not None:
+        s = float(scale)
+        if not math.isfinite(s) or s <= 0:
+            raise ValueError("scale must be positive and finite")
         return s
     rs = float(getattr(ocr_result, "scale", 1.0) or 1.0)
-    if rs <= 0:
-        raise ValueError("ocr_result.scale must be positive")
+    if not math.isfinite(rs) or rs <= 0:
+        raise ValueError("ocr_result.scale must be positive and finite")
     return rs
 
 
@@ -60,8 +61,8 @@ def map_bbox_to_screen_coords(
     """
     b = to_bbox(bbox)
     s = float(scale)
-    if s <= 0:
-        raise ValueError("scale must be positive")
+    if not math.isfinite(s) or s <= 0:
+        raise ValueError("scale must be positive and finite")
     ox = float(origin_bbox.x) if origin_bbox is not None else 0.0
     oy = float(origin_bbox.y) if origin_bbox is not None else 0.0
     dx, dy = float(screen_offset[0]), float(screen_offset[1])
@@ -77,7 +78,7 @@ def map_bbox_to_screen_coords(
 def map_ocr_bbox_for_click(
     bbox: Any,
     ocr_result: Any,
-    scale: float = 1.0,
+    scale: Optional[float] = None,
     screen_offset: Sequence[float] = (0, 0),
 ) -> BBox:
     """按 ``ocr_result`` 元信息和显式参数把单个 OCR 框换算到最终点击坐标系。
@@ -86,6 +87,8 @@ def map_ocr_bbox_for_click(
     未映射结果按 ``origin_bbox + screen_offset`` 与 ``effective_scale`` 换算。
     """
     if is_screen_mapped(ocr_result):
+        if scale is not None:
+            effective_scale(ocr_result, scale)  # 仅校验显式 scale 合法，已映射框不再二次缩放
         return map_bbox_to_screen_coords(
             bbox,
             origin_bbox=None,
@@ -102,7 +105,7 @@ def map_ocr_bbox_for_click(
 
 def map_ocr_result_to_screen(
     ocr_result: OcrResult,
-    scale: float = 1.0,
+    scale: Optional[float] = None,
     screen_offset: Sequence[float] = (0, 0),
 ) -> OcrResult:
     """返回一份所有 word/line 框都已映射到屏幕坐标的新 ``OcrResult``，不改原对象。"""
@@ -396,7 +399,7 @@ def resolve_click_point(
     query: str,
     ocr_result: Any,
     screen_offset: Sequence[float] = (0, 0),
-    scale: float = 1.0,
+    scale: Optional[float] = None,
     anchor: str = "center",
 ) -> dict[str, Any]:
     """把目标文字查询解析成屏幕真实像素点击点。

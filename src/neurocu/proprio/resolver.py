@@ -174,10 +174,18 @@ class TargetResolver:
         return res
 
     def _by_index(self, target: TargetRef, elements: list[UIElement]) -> TargetResolution:
-        try:
-            want = int(target.value)
-        except (TypeError, ValueError):
-            return TargetResolution(found=False, reason="index_not_found")
+        raw = target.value
+        if isinstance(raw, bool):
+            return TargetResolution(found=False, reason="invalid_index_value")
+        if isinstance(raw, float):
+            if not math.isfinite(raw) or not raw.is_integer():
+                return TargetResolution(found=False, reason="invalid_index_value")
+            want = int(raw)
+        else:
+            try:
+                want = int(raw)
+            except (TypeError, ValueError, OverflowError):
+                return TargetResolution(found=False, reason="invalid_index_value")
         for el in elements:
             if el.index == want:
                 return self._apply_element_guards(
@@ -323,6 +331,8 @@ class TargetResolver:
             return TargetResolution(found=False, reason="malformed_value")
         if not all(math.isfinite(x) for x in nums):
             return TargetResolution(found=False, reason="malformed_value")
+        if nums[2] <= 0 or nums[3] <= 0:
+            return TargetResolution(found=False, reason="invalid_bbox_value")
         try:
             box = BBox.from_xywh_list(nums)
         except (TypeError, ValueError, OverflowError):

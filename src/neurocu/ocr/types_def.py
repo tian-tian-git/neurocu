@@ -52,8 +52,8 @@ def map_bbox_to_screen(
     if not to_screen_coords:
         return bbox
     s = float(scale)
-    if s <= 0:
-        raise ValueError("scale must be positive")
+    if not math.isfinite(s) or s <= 0:
+        raise ValueError("scale must be positive and finite")
     ox = float(origin_bbox.x) if origin_bbox is not None else 0.0
     oy = float(origin_bbox.y) if origin_bbox is not None else 0.0
     # 修复小框塌缩：先映射左上 (x1,y1) 与右下 (x2,y2) 两个角点，起点 floor、终点 ceil
