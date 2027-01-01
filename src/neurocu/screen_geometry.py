@@ -149,6 +149,9 @@ class ScreenMapping:
     def from_normalized(self, nx, ny, *, clamp: bool = False) -> tuple[float, float]:
         xn = _to_finite_float(nx, "nx")
         yn = _to_finite_float(ny, "ny")
+        if clamp:
+            xn = min(max(xn, 0.0), 1.0)
+            yn = min(max(yn, 0.0), 1.0)
         return self._resolve_image_point(xn * self.capture_w, yn * self.capture_h, clamp)
 
     def from_vlm_point(
@@ -166,6 +169,9 @@ class ScreenMapping:
             px, py = self.from_normalized(x, y, clamp=clamp)
         else:
             vmax = _to_positive_float(vlm_coord_max, "vlm_coord_max")
+            if clamp:
+                x = min(max(x, 0.0), vmax)
+                y = min(max(y, 0.0), vmax)
             px = x * (self.capture_w / vmax)
             py = y * (self.capture_h / vmax)
         return self.image_to_screen_int(px, py, clamp=clamp)

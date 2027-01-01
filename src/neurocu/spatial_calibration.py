@@ -61,6 +61,17 @@ def _coerce_anchor_item(item: Any) -> Optional[tuple[float, float]]:
     return (uia[0] - ocr[0], uia[1] - ocr[1])
 
 
+def _config_number(value: Any, name: str, *, maximum: Optional[float] = None) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} 必须是有限数值，当前为 {value!r}")
+    fv = float(value)
+    if not math.isfinite(fv) or fv < 0.0:
+        raise ValueError(f"{name} 必须是有限非负数值，当前为 {value!r}")
+    if maximum is not None and fv > maximum:
+        raise ValueError(f"{name} 必须在 [0, {maximum}] 内，当前为 {value!r}")
+    return fv
+
+
 def estimate_offset_transform(
     anchor_pairs: Iterable[Any],
     *,
@@ -70,6 +81,11 @@ def estimate_offset_transform(
     min_inlier_ratio: float = 0.5,
 ) -> OffsetTransform:
     """投票选候选偏移 + 内点中位数精修；不可靠校准一律回退恒等变换。"""
+    if isinstance(min_anchors, bool) or not isinstance(min_anchors, int) or min_anchors < 1:
+        raise ValueError(f"min_anchors 必须是 >= 1 的整数，当前为 {min_anchors!r}")
+    max_off = _config_number(max_offset_px, "max_offset_px")
+    tol = _config_number(tolerance_px, "tolerance_px")
+    ratio_min = _config_number(min_inlier_ratio, "min_inlier_ratio", maximum=1.0)
     offsets: list[tuple[float, float]] = []
     for item in anchor_pairs or ():
         off = _coerce_anchor_item(item)
@@ -80,8 +96,6 @@ def estimate_offset_transform(
     if n < min_anchors:
         return OffsetTransform(0.0, 0.0, False, 0, n, "too_few_anchors")
 
-    max_off = float(max_offset_px)
-    tol = float(tolerance_px)
     best_key: Optional[tuple[int, float, int]] = None
     best_off: Optional[tuple[float, float]] = None
     for i, (ox, oy) in enumerate(offsets):
@@ -109,7 +123,7 @@ def estimate_offset_transform(
         return OffsetTransform(0.0, 0.0, False, inliers, n, "offset_exceeds_limit")
     if mag < 1.0:
         return OffsetTransform(0.0, 0.0, False, inliers, n, "negligible_offset")
-    if inliers < min_anchors or ratio < min_inlier_ratio:
+    if inliers < min_anchors or ratio < ratio_min:
         return OffsetTransform(0.0, 0.0, False, inliers, n, "low_inlier_ratio")
     return OffsetTransform(med_dx, med_dy, True, inliers, n, "ok")
 

@@ -105,7 +105,7 @@
 
 | 指标 | 实测结果 | 条件与口径说明 |
 |---|---|---|
-| **全量单元/集成测试** | **3328 passed，0 failed，0 errors**（v0.9.28 合入 MM6 永久回归测试套件后发布目录实测复跑） | `python -B -m pytest tests -p no:cacheprovider` |
+| **全量单元/集成测试** | **3328 passed，0 failed，0 errors**（v0.9.29 合入 MM7 第五轮安全红队 8 个补丁后全副本实测复跑） | `python -B -m pytest tests -p no:cacheprovider` |
 | **WinUI 记事本 UIA 设值** | NeuroCU `invoke_control(use_value=True)` **53.8 ms** vs KimiCU `set_value` **240 ms**（约快 **4.5 倍**） | 2027-01-01 同机实测；NeuroCU 为本地直接调用，KimiCU 含 MCP 工具链路开销，非官方基准 |
 | **文本追加正确性** | 原值 + 追加文本**精确落盘一致**（磁盘字节比对通过） | 对比 KimiCU 追加变前缀（`'_KimiTyped_456KimiCU_SetValue_123'`）的实测问题；详见对比文档 |
 | **真实记事本安全三件套** | **3/3 pass**（精确末尾追加、未确认覆盖被拦截且原文不变、确认覆盖后磁盘精确一致） | `scripts/verify_adaptive_notepad.py` 真实独立记事本实例验收，自动安全清理本测试窗口 |
@@ -320,6 +320,24 @@ assert blocked["status"] == "blocked_invalid_plan" and calls == {"obs": 0, "act"
 
 > 自 v0.9.28 起，上述 MM6 已修复攻击场景已固化为永久回归测试 `tests/test_mm6_security_regression.py`（离线 mock 测试，默认禁真实 socket 连接，覆盖环境代理不外发、3xx 重定向不携带凭证外跳、脱敏变体、密码空白变体、路径闸与小帧鲁棒性）。
 > 设计边界如实记录：R6 其余 31 个 POC（本机简写地址拒绝、点击坐标不强制夹屏、键别名不归一、强制吸附阈值边界等）属于契约内安全拒止或设计取舍，未硬凑为漏洞。基线 8 个纯内存测试文件补丁前后均 343 passed / 0 failed（红队沙箱实测）。
+
+---
+
+
+## MM7 第五轮安全红队：R6 补丁二次反打与通用模块边界（18 个攻破 → 52/52 全拦截）
+
+MiniMax 红队继续扩大攻击面（52 个独立 POC，方向 A 27 个二次反打 R6 刚合入补丁、方向 B 25 个攻击多源融合/进度条/坐标与校准新模块）。监工在当前 v0.9.28 完整副本上独立核验：**修复前 18 个攻破（P0 0 / P1 6 / P2 12）→ 应用本轮 8 个补丁后 0 攻破（52/52 `BLOCKED_SAFE`、0 `ERROR_IN_POC`）**，且 `src` 与 `tests` 全树 SHA-256 证明与全量 pytest 实测目录完全一致（3328 passed 含 MM5/MM6 永久回归测试全绿）。
+
+- **好消息：R6 的核心隐私闸防线经受住了二次反打**——本轮方向 A 的 **5 个 P0 攻击全部拦截（P0 攻破 = 0）**：301/302/303/307/308 全状态码重定向（含保留 POST body 的 307/308）均未绕过、大小写/`ALL_PROXY` 等代理环境变量变体下仍本机直连；小帧鲁棒、1000 组随机小数预算等亦全部守住。
+- **本轮 18 个新攻破与 8 个补丁修复点**（修改 8 个文件）：
+  1. `vlm_gateway.py`：Bearer 正则字符集补 RFC6750 的 `~`（防 token 尾段残留），data URL 支持 MIME 参数、大小写与折行变体的 base64 完整省略（防 `VLMTransportError` 摘要泄露 base64）；
+  2. `scene_digest.py`：密码脱敏抵御**零宽字符/不可见格式符插入**（ZWSP、BOM、软连字符、ZWJ、LRM、词连接符）与空白插入/删除错配绕过，防止去不可见字符后还原完整密码；
+  3. `arena_benchmark.py`：落盘路径闸增加**硬链接（hardlink）别名防护**，防止仓外硬链接指向仓内文件时写穿覆盖仓库内 README/JSON；
+  4. `grounding_fusion.py`：`source_weights` 严格校验非负有限数值（拒绝负权重外推共识框到成员框外死区、NaN/Inf 分数与非 dict 权重异常）；
+  5. `hud_reader.py`：`read_bars` 对非 dict 列表条目容错处理，不再裸抛 `AttributeError`；
+  6. `screen_geometry.py`：坐标 `clamp=True` 遇到超大有限数（如 `1e308`）时先安全夹紧防中间乘法溢出 `inf` 导致钳位失效；
+  7. `spatial_calibration.py`：`tolerance_px`/`max_offset_px`/`min_inlier_ratio`/`min_anchors` 严格有限性与范围校验（防 NaN/负值绕过偏移上限与内点护栏）；
+  8. `label_geometry_resolver.py`：OCR 候选框含 `NaN`/`Inf` 时安全跳过而非裸抛 `OverflowError`，`max_distance_px` 拒绝 NaN/Inf 确保距离护栏不被绕过。
 
 ---
 
@@ -538,7 +556,7 @@ python -m pytest tests -p no:cacheprovider
 python -B -m pytest tests -p no:cacheprovider
 ```
 
-最新干净目录全量实测最后一行原文：`3328 passed in 98.96s (0:01:38)`（0 failed、0 errors；不同机器与负载下耗时会自然波动，以你本地实际输出为准）。测试临时文件统一写入操作系统临时目录下的 `neurocu_pytest/`，不会写入源码目录；浏览器 CDP 测试需要本机在标准安装路径装有 Chrome 或 Edge（本次验证环境已具备）。
+最新干净目录全量实测最后一行原文：`3328 passed in 97.07s (0:01:37)`（0 failed、0 errors；不同机器与负载下耗时会自然波动，以你本地实际输出为准）。测试临时文件统一写入操作系统临时目录下的 `neurocu_pytest/`，不会写入源码目录；浏览器 CDP 测试需要本机在标准安装路径装有 Chrome 或 Edge（本次验证环境已具备）。
 
 > 桌面会话提示：`tests/test_proprio_drivers.py` 中 `TestRealIsolatedDesktop` 等少量集成测试需要**本机交互式桌面会话**来显示独立自测窗口，个别 CLI `dry-demo` 测试也会只读扫描当前前台窗口的 UIA 控件。请在本机正常桌面终端运行全量测试；在无头服务器、非交互远程会话或同时运行其他会抢占前台窗口的自动化程序时，这几项桌面集成测试可能超时或匹配不到目标控件（此时单独用 `python -m pytest tests --ignore=tests/test_proprio_drivers.py` 可先跑纯离线部分）。
 

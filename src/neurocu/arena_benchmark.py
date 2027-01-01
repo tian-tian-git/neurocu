@@ -443,6 +443,8 @@ def main(argv: list[str] | None = None) -> int:
         target = _strip_extended_prefix(Path(args.json_out).expanduser().resolve())
         if target.is_relative_to(repo_root):
             raise ValueError(f"拒绝向源码仓库内写入 benchmark 产物: {target}")
+        if target.exists() and target.is_file() and target.stat().st_nlink > 1:
+            raise ValueError(f"拒绝写入仓库文件的多重硬链接别名: {target}")
 
     report = run_all_benchmarks(seed=args.seed, quick=bool(args.quick))
     print(format_markdown_report(report))

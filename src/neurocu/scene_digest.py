@@ -25,10 +25,20 @@ _PHONE_RE = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _IDCARD_RE = re.compile(r"(?<!\d)\d{17}[\dXx](?!\d)")
 _WS_RE = re.compile(r"\s+")
+_INVISIBLE_CLASS = "\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb"
+_INVISIBLE_RE = re.compile(f"[{_INVISIBLE_CLASS}]")
+_SECRET_GAP_RE = f"[\\s{_INVISIBLE_CLASS}]*"
 
 
 def _clean_ws(text: str) -> str:
     return _WS_RE.sub(" ", text).strip()
+
+
+def _password_mask_pattern(value: str) -> str | None:
+    core = "".join(ch for ch in _INVISIBLE_RE.sub("", value) if not ch.isspace())
+    if not core:
+        return None
+    return _SECRET_GAP_RE.join(re.escape(ch) for ch in core)
 
 
 def _norm_ctype(ctype: str) -> str:
@@ -140,12 +150,21 @@ def _build_label(item: dict, redact_pii: bool) -> tuple[str, int]:
             key=len,
             reverse=True,
         )
+        patterns = []
+        for variant in variants:
+            pat = _password_mask_pattern(variant)
+            if pat is not None:
+                patterns.append(re.compile(pat))
         safe_name = name
         for variant in variants:
             safe_name = safe_name.replace(variant, "••••")
+        for pat in patterns:
+            safe_name = pat.sub("••••", safe_name)
         clean = _clean_ws(safe_name)
         for variant in variants:
             clean = clean.replace(variant, "••••")
+        for pat in patterns:
+            clean = pat.sub("••••", clean)
         if len(clean) > 60:
             clean = clean[:59] + "…"
         label = f"{clean} [PWD]" if clean else "[PWD]"

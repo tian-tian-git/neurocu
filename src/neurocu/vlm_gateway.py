@@ -223,12 +223,12 @@ def redact_secrets(text: str, api_key: str | None = None) -> str:
     if api_key and len(api_key) >= 4:
         s = s.replace(api_key, "***REDACTED***")
     s = re.sub(
-        r"data:image/[^\s,;]+;base64,(?:[A-Za-z0-9+/=_-]|\r?\n[ \t]*)+",
+        r"(?i)data:image/[^\s,;]+(?:;[^\s,;]+)*;\s*base64,(?:[A-Za-z0-9+/=_-]|(?:\r\n|\r|\n)[ \t]*)+",
         "<image_base64_omitted>",
         s,
     )
     s = re.sub(r"sk-[A-Za-z0-9_\-]{8,}", "***REDACTED***", s)
-    s = re.sub(r"(?i)Bearer\s+[A-Za-z0-9._\-+/=]{8,}", "***REDACTED***", s)
+    s = re.sub(r"(?i)Bearer\s+[A-Za-z0-9._\-+/=~]{8,}", "***REDACTED***", s)
     return s
 
 

@@ -23,6 +23,20 @@ def _finite_float(value: object) -> float | None:
     return v if math.isfinite(v) else None
 
 
+def _validate_source_weights(weights: object) -> dict[str, float]:
+    if not isinstance(weights, dict):
+        raise ValueError("source_weights 必须是 dict[str, float]")
+    out: dict[str, float] = {}
+    for key, value in weights.items():
+        if not isinstance(key, str):
+            raise ValueError(f"source_weights 的键必须是字符串，当前为 {key!r}")
+        v = _finite_float(value)
+        if v is None or v < 0.0:
+            raise ValueError(f"source_weights[{key!r}] 必须是非负有限数值，当前为 {value!r}")
+        out[key] = v
+    return out
+
+
 def _num_tuple(value: object, length: int) -> tuple[float, ...] | None:
     if not isinstance(value, (list, tuple)) or len(value) != length:
         return None
@@ -165,7 +179,11 @@ def fuse_candidates(
     if not (0.0 <= conflict_margin_ratio <= 1.0):
         raise ValueError(f"conflict_margin_ratio 必须在 [0, 1] 内，当前为 {conflict_margin_ratio!r}")
 
-    weights = DEFAULT_SOURCE_WEIGHTS if source_weights is None else source_weights
+    weights = (
+        DEFAULT_SOURCE_WEIGHTS
+        if source_weights is None
+        else _validate_source_weights(source_weights)
+    )
 
     def weight_of(source: str) -> float:
         return float(weights.get(source, _UNKNOWN_SOURCE_WEIGHT))

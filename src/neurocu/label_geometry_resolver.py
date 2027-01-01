@@ -54,21 +54,22 @@ def _coerce_bbox(raw: Any) -> Optional[BBox]:
     if isinstance(raw, BBox):
         return raw
     if all(hasattr(raw, a) for a in ("x", "y", "w", "h")):
-        return BBox(int(round(float(raw.x))), int(round(float(raw.y))),
-                    int(round(float(raw.w))), int(round(float(raw.h))))
-    if isinstance(raw, dict):
-        if all(k in raw for k in ("x", "y", "w", "h")):
-            return _coerce_bbox((raw["x"], raw["y"], raw["w"], raw["h"]))
+        raw = (raw.x, raw.y, raw.w, raw.h)
+    elif isinstance(raw, dict):
+        if not all(k in raw for k in ("x", "y", "w", "h")):
+            return None
+        raw = (raw["x"], raw["y"], raw["w"], raw["h"])
+    if not isinstance(raw, (list, tuple)) or len(raw) != 4:
         return None
-    if isinstance(raw, (list, tuple)) and len(raw) == 4:
-        try:
-            x, y, w, h = (float(v) for v in raw)
-        except (TypeError, ValueError):
-            return None
-        if w <= 0 or h <= 0:
-            return None
-        return BBox(int(round(x)), int(round(y)), int(round(w)), int(round(h)))
-    return None
+    try:
+        x, y, w, h = (float(v) for v in raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not all(math.isfinite(v) for v in (x, y, w, h)):
+        return None
+    if w <= 0 or h <= 0:
+        return None
+    return BBox(int(round(x)), int(round(y)), int(round(w)), int(round(h)))
 
 
 def _extract_ocr_token(token: Any) -> tuple[str, Optional[BBox]]:
@@ -154,7 +155,14 @@ def resolve_with_label_geometry(
     if not anchors:
         return TargetResolution(found=False, reason="label_geometry_no_anchor")
 
-    max_dist = float(max_distance_px)
+    if isinstance(max_distance_px, bool):
+        raise ValueError("max_distance_px 不能是布尔值")
+    try:
+        max_dist = float(max_distance_px)
+    except (TypeError, ValueError):
+        raise ValueError(f"max_distance_px 必须是有限非负数，当前为 {max_distance_px!r}") from None
+    if not math.isfinite(max_dist) or max_dist < 0.0:
+        raise ValueError(f"max_distance_px 必须是有限非负数，当前为 {max_distance_px!r}")
     best: Optional[tuple[float, int, UIElement, int]] = None
     for idx, el in enumerate(els):
         if not _is_interactive_candidate(el):

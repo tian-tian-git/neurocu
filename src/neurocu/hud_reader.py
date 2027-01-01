@@ -115,6 +115,15 @@ def read_bars(
     results: list[dict] = []
 
     for b in bars:
+        if not isinstance(b, dict):
+            results.append({
+                "name": "",
+                "ok": False,
+                "clipped": True,
+                "fill_ratio": None,
+                "reason": "invalid_entry",
+            })
+            continue
         name = b.get("name", "")
         if "box" not in b or b["box"] is None:
             results.append({
