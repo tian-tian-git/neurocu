@@ -5,10 +5,10 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.10%2B%20%7C%20tested%20on%203.13-informational)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/pytest-3328%20passed%2C%200%20failed-brightgreen)](CHANGELOG.md)
+[![Tests](https://img.shields.io/badge/pytest-3351%20passed%2C%200%20failed-brightgreen)](CHANGELOG.md)
 [![Safety](https://img.shields.io/badge/default%20driver-DryRun%20%28real__input__sent%3Dfalse%29-orange)](README.md#安全与伦理声明)
 
-**一句话定位**：NeuroCU 不把桌面操作简化成“截一张全屏图 → 让大模型猜一个 `(x, y)` → 盲发一次点击”，而是把人类视觉神经与大脑的六大机制——**中央凹视觉与扫视、背侧/腹侧快慢双通路与本体感觉、预测编码与伴随放电、基底神经节技能组块、L1–L5 证据阶梯与前额叶安全抑制、L1–L5 分级自愈恢复**——映射为可运行、可测试、可审计的代码模块。主树 **3328 个单元测试全量通过（0 failed）**。
+**一句话定位**：NeuroCU 不把桌面操作简化成“截一张全屏图 → 让大模型猜一个 `(x, y)` → 盲发一次点击”，而是把人类视觉神经与大脑的六大机制——**中央凹视觉与扫视、背侧/腹侧快慢双通路与本体感觉、预测编码与伴随放电、基底神经节技能组块、L1–L5 证据阶梯与前额叶安全抑制、L1–L5 分级自愈恢复**——映射为可运行、可测试、可审计的代码模块。主树 **3351 个单元测试全量通过（0 failed）**。
 
 **English Abstract.** NeuroCU is an original, open-source Computer Use runtime for Windows inspired by human visual neuroscience and brain sensorimotor mechanisms. Instead of relying on blind pixel coordinates from full-screen screenshots at every step, it combines **proprioceptive UI Automation (UIA) and CDP fast pathways** with **on-demand foveal vision and WinRT OCR**, **corollary-discharge suppression of self-induced pixel changes**, **fire-time semantic `TargetRef` re-binding**, **basal-ganglia-style skill chunking for zero-LLM macro replay**, an **L1–L5 evidence ladder with cryptographic approval and forbidden-zone inhibition**, and **bounded L1–L5 self-healing with idempotent transactions**. Default operation is strictly **DryRun** (`real_input_sent=false`). All benchmarks cited here are local measurements or explicitly labeled self-built simulations, **not official OSWorld leaderboard scores**.
 
@@ -105,7 +105,7 @@
 
 | 指标 | 实测结果 | 条件与口径说明 |
 |---|---|---|
-| **全量单元/集成测试** | **3328 passed，0 failed，0 errors**（v0.9.29 合入 MM7 第五轮安全红队 8 个补丁后全副本实测复跑） | `python -B -m pytest tests -p no:cacheprovider` |
+| **全量单元/集成测试** | **3351 passed，0 failed，0 errors**（v0.9.30 合入 MM7 永久回归测试套件 后发布目录实测复跑） | `python -B -m pytest tests -p no:cacheprovider` |
 | **WinUI 记事本 UIA 设值** | NeuroCU `invoke_control(use_value=True)` **53.8 ms** vs KimiCU `set_value` **240 ms**（约快 **4.5 倍**） | 2027-01-01 同机实测；NeuroCU 为本地直接调用，KimiCU 含 MCP 工具链路开销，非官方基准 |
 | **文本追加正确性** | 原值 + 追加文本**精确落盘一致**（磁盘字节比对通过） | 对比 KimiCU 追加变前缀（`'_KimiTyped_456KimiCU_SetValue_123'`）的实测问题；详见对比文档 |
 | **真实记事本安全三件套** | **3/3 pass**（精确末尾追加、未确认覆盖被拦截且原文不变、确认覆盖后磁盘精确一致） | `scripts/verify_adaptive_notepad.py` 真实独立记事本实例验收，自动安全清理本测试窗口 |
@@ -341,6 +341,7 @@ MiniMax 红队继续扩大攻击面（52 个独立 POC，方向 A 27 个二次�
 
 ---
 
+> 自 v0.9.30 起，本轮 18 个漏洞场景已固化为永久回归测试 `tests/test_mm7_security_regression.py`（覆盖 Bearer RFC6750 字符集与 data URL 变体脱敏、零宽字符密码防绕过、硬链接路径闸、权重非负护栏、坐标 clamp 防溢出与校准参数护栏；测试默认禁止真实 socket 连接）。
 ## 深度文档导航（详版对标 · 架构导读 · 贡献指南）
 
 - [与主流 Computer Use 方案深度对比（含 KimiCU 专章）](docs/COMPARISON.md)：覆盖 KimiCU 与 OpenAI CUA/Operator、Anthropic Computer Use、UI-TARS、OS-Atlas、SeeClick、Microsoft UFO 的逐维对比、可核实来源链接、客观差异与取长补短改进方向；
@@ -556,7 +557,7 @@ python -m pytest tests -p no:cacheprovider
 python -B -m pytest tests -p no:cacheprovider
 ```
 
-最新干净目录全量实测最后一行原文：`3328 passed in 97.07s (0:01:37)`（0 failed、0 errors；不同机器与负载下耗时会自然波动，以你本地实际输出为准）。测试临时文件统一写入操作系统临时目录下的 `neurocu_pytest/`，不会写入源码目录；浏览器 CDP 测试需要本机在标准安装路径装有 Chrome 或 Edge（本次验证环境已具备）。
+最新干净目录全量实测最后一行原文：`3351 passed in 105.88s (0:01:45)`（0 failed、0 errors；不同机器与负载下耗时会自然波动，以你本地实际输出为准）。测试临时文件统一写入操作系统临时目录下的 `neurocu_pytest/`，不会写入源码目录；浏览器 CDP 测试需要本机在标准安装路径装有 Chrome 或 Edge（本次验证环境已具备）。
 
 > 桌面会话提示：`tests/test_proprio_drivers.py` 中 `TestRealIsolatedDesktop` 等少量集成测试需要**本机交互式桌面会话**来显示独立自测窗口，个别 CLI `dry-demo` 测试也会只读扫描当前前台窗口的 UIA 控件。请在本机正常桌面终端运行全量测试；在无头服务器、非交互远程会话或同时运行其他会抢占前台窗口的自动化程序时，这几项桌面集成测试可能超时或匹配不到目标控件（此时单独用 `python -m pytest tests --ignore=tests/test_proprio_drivers.py` 可先跑纯离线部分）。
 
