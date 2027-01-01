@@ -12,3 +12,4 @@ dist/
 *.token
 .secrets
 .env
+bench_output/

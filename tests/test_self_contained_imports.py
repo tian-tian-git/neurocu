@@ -158,7 +158,9 @@ def _assert_in_main_tree(path_str: str) -> None:
     assert path_str, "module has no __file__"
     p = Path(path_str).resolve()
     assert p.is_relative_to(_SRC_NEUROCU), f"module resolved outside main tree: {p}"
-    s = str(p)
+    # Check repo-internal relative path only, so a parent clone folder named
+    # e.g. agent_jobs does not cause false positives.
+    s = p.relative_to(_SRC_NEUROCU).as_posix()
     for banned in ("agent" + "_jobs", "workbuddy" + "_jobs", "deliveries" + "_kimi_code"):
         assert banned not in s
 

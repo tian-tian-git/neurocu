@@ -99,7 +99,7 @@
 
 ## 真实实测数据亮点
 
-- **[可复现离线仿真基准实测报告（50 轮 3600 episodes，含 3 张图表与 McNemar 精确检验）](docs/BENCHMARK_REPORT.md)**：固定种子 `20270101` 大样本复跑，语义引用重绑（`oracle_semantic`）1200/1200 通过，缓存首轮索引（`cached_index_ref`）600/1200（50.00%），盲旧像素坐标（`stale_pixel_blind`）100/1200（8.33%）；索引漂移子集 S09–S14 上三臂分别为 300/300、0/300、0/300。属自建确定性仿真协议结果（非 OSWorld 榜单分数），可用 `scripts/run_bench_experiment.py` 一键复现。
+- **[可复现离线仿真基准实测报告（50 轮 3600 episodes，含 3 张图表与 McNemar 精确检验）](docs/BENCHMARK_REPORT.md)**：固定种子 `20270101` 大样本复跑，语义引用重绑（`oracle_semantic`）1200/1200 通过，缓存首轮索引（`cached_index_ref`）600/1200（50.00%），盲旧像素坐标（`stale_pixel_blind`）100/1200（8.33%）；索引漂移子集 S09–S14 上三臂分别为 300/300、0/300、0/300。属自建确定性仿真协议结果（非 OSWorld 榜单分数），可用 `scripts/run_bench_experiment.py` 一键复现（仿真统计本身不依赖 matplotlib；绘制 PNG 图表需先 `pip install matplotlib` 或 `pip install -e ".[bench]"`，默认输出到 `./bench_output`，可用 `--out` 指定其他目录）。
 
 > 所有数字均来自 2027-01-01 本机实测或主树离线基准报告；不同测试条件已在表中注明，**绝不把自建仿真分当官方榜单分**。
 
@@ -162,14 +162,14 @@ R4.2 来自在真实 Electron 办公客户端上用 NeuroCU 自身驱动多会�
 - **停滞计数防翻倍**：`StagnationGuard.observe` 仅在动作真实执行后调用一次并缓存 verdict 供下轮门控，同指纹重复提议走无状态比对直接抑制；
 - **硬步数预算与熔断**：`max_steps` 到顶必停，`halt_for_review` 立即熔断停机（`status="halted_for_review"`），planner 返回空或异常安全终止；`threading.RLock` 保护内部状态且外部回调在锁外调用；所有审计字段与 `summary_dict()` 经 `sanitize_meta` 脱敏。
 
-仓库同时新增标准可运行示例目录 `examples/`（零第三方额外依赖，仓库根目录直接 `python examples/<脚本>` 即可运行，无需安装即可自动定位 `src/`）：
+仓库同时新增标准可运行示例目录 `examples/`（仅使用包核心依赖 `numpy`/`Pillow` 与标准库，仓库根目录直接 `python examples/<脚本>` 即可运行，无需安装本包即可自动定位 `src/`）：
 
 - `01_quickstart_dryrun.py`：最小快速上手（`SecurityGate` + `DryRunDriver` + `PredictiveVerifier` 动作预测与后置条件验证）；
 - `02_fovea_saccade_vision.py`：中央凹视觉、扫视门控与滚动再传入（reafference）重映射；
 - `03_working_memory_episodic.py`：工作记忆 7±2 槽位与情景经验检索避坑、成败反馈；
 - `04_stagnation_and_safety.py`：停滞监督换策略与禁区/审批安全闸拦截；
 - `05_skill_recovery_loop.py`：技能组块回放与分级自愈恢复；
-- 每个脚本末尾输出 `RESULT_JSON: {...}`（含 `passed` 与多步 `trace`），运行 `python examples/build_showcase_html.py` 会真实运行上述 5 个示例并生成单文件零外链离线网页 `examples/showcase.html`，用浏览器直接打开即可按播放/步进回放六仿生根儿的轨迹、放行/拦截状态与真实返回 JSON。
+- 每个脚本末尾输出 `RESULT_JSON: {...}`（含 `passed` 与多步 `trace`），运行 `python examples/build_showcase_html.py` 会真实运行上述 5 个示例并生成单文件零外链离线网页 `examples/showcase.html`（想保留工作区干净不改动已跟踪文件，可加 `--out` 指定输出路径，例如 `python examples/build_showcase_html.py --out "$env:TEMP\neurocu_showcase.html"`），用浏览器直接打开即可按播放/步进回放六仿生根儿的轨迹、放行/拦截状态与真实返回 JSON。
 
 ---
 
@@ -267,17 +267,19 @@ NeuroCU 不靠“自己说安全”，而是让独立红队智能体编写 **41 
 
 ## 快速上手（Windows / PowerShell）
 
-> 推荐 Python 3.10+（开发实测为 **Python 3.13.2**）。以下命令在 PowerShell 中执行；无需先 `pip install` 也能直接通过 `PYTHONPATH=src` 运行。
+> 推荐 Python 3.10+（开发实测为 **Python 3.13.2**）。以下命令在 PowerShell 中执行；当前 Python 环境已安装核心依赖（`numpy`、`Pillow`）时，无需先安装本包也能通过 `PYTHONPATH=src` 运行；全新 Python 环境请先执行下方注释里的 `pip install -e .` 安装核心依赖。
 
 ```powershell
-# 0. 进入项目根目录（请替换为你本地放置代码的实际目录）
-Set-Location "你的本地解压目录\neurocu"
+# 0. 进入项目根目录：请改为你的实际克隆/解压路径（若终端当前已在仓库根目录，跳过这行 Set-Location）
+Set-Location "$HOME\neurocu"
 
-# 可选：安装为可编辑包（含 Windows 与测试依赖）
-# python -m pip install -e ".[dev,win]"
-
-# 免安装方式：让 Python 找到 src 下的 neurocu 包
+# 免安装运行方式：让 Python 找到 src 下的 neurocu 包（要求已装 numpy、Pillow）
 $env:PYTHONPATH = "src"
+$env:PYTHONDONTWRITEBYTECODE = "1"
+
+# 全新环境推荐先装依赖（可选二选一，联网安装后也可不设 PYTHONPATH）：
+#   python -m pip install -e .              # 最小安装（含 numpy、Pillow）
+#   python -m pip install -e ".[dev,win]"   # 含测试 pytest 与 Windows pywin32 支持
 
 # 1. 只读环境自检：输出驱动默认类型、DPI、UIA 可用性等（默认 DryRunDriver，零键鼠注入）
 python -m neurocu doctor
@@ -341,15 +343,18 @@ drv = AdaptiveInputDriver(
 ## 运行测试与离线基准
 
 ```powershell
-# 全量测试：不写 .pytest_cache 与 __pycache__（推荐）
+# 全量测试：统一用 python -m pytest，避免 Windows 用户级 pip 安装时裸 pytest.exe 不在 PATH 报错
+# 需当前 Python 已安装 pytest（未装可执行 python -m pip install -e ".[dev]"）
 $env:PYTHONDONTWRITEBYTECODE = "1"
-python -B -m pytest tests -p no:cacheprovider
+python -m pytest tests -p no:cacheprovider
 
-# 标准简写测试命令（需已安装 pytest，或已执行 pip install -e ".[dev]"）
-pytest tests -p no:cacheprovider
+# 等价写法（额外加 -B 双保险禁止写字节码缓存）
+python -B -m pytest tests -p no:cacheprovider
 ```
 
-主树最新全量实测最后一行原文：`2538 passed in 66.85s (0:01:06)`（0 failed；不同机器与负载下耗时会自然波动，以你本地实际输出为准）。测试临时文件统一写入操作系统临时目录下的 `neurocu_pytest/`，不会写入源码目录；浏览器 CDP 测试需要本机在标准安装路径装有 Chrome 或 Edge（本次验证环境已具备）。
+最新干净目录全量实测最后一行原文：`2538 passed in 64.97s (0:01:04)`（0 failed、0 errors；不同机器与负载下耗时会自然波动，以你本地实际输出为准）。测试临时文件统一写入操作系统临时目录下的 `neurocu_pytest/`，不会写入源码目录；浏览器 CDP 测试需要本机在标准安装路径装有 Chrome 或 Edge（本次验证环境已具备）。
+
+> 桌面会话提示：`tests/test_proprio_drivers.py` 中 `TestRealIsolatedDesktop` 等少量集成测试需要**本机交互式桌面会话**来显示独立自测窗口，个别 CLI `dry-demo` 测试也会只读扫描当前前台窗口的 UIA 控件。请在本机正常桌面终端运行全量测试；在无头服务器、非交互远程会话或同时运行其他会抢占前台窗口的自动化程序时，这几项桌面集成测试可能超时或匹配不到目标控件（此时单独用 `python -m pytest tests --ignore=tests/test_proprio_drivers.py` 可先跑纯离线部分）。
 
 离线基准与隐私自检脚本：
 
@@ -357,8 +362,9 @@ pytest tests -p no:cacheprovider
 # 自建 24 题三臂配对仿真基准（默认 25 轮 = 1800 episodes，输出到系统临时目录 neurocu/bench_v2/，非 OSWorld 官方分）
 python -B -m neurocu.bench_v2.run --rounds 25
 
-# 发布包隐私与目录洁净度自检（0 命中时退出码 0，输出 privacy_scan_report.json）
-python -B scripts/release_privacy_scan.py
+# 发布包隐私与目录洁净度自检（0 命中时退出码 0；自动跳过 .git、__pycache__ 等本地 VCS/缓存目录）
+# 加 --out 写入系统临时目录，避免改动仓库内已跟踪的 privacy_scan_report.json（去掉 --out 则默认写仓库根目录）
+python -B scripts/release_privacy_scan.py --out "$env:TEMP\neurocu_privacy_scan.json"
 ```
 
 ---

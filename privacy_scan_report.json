@@ -1,9 +1,9 @@
 {
   "all_pass": true,
   "root": ".",
-  "files_scanned": 236,
+  "files_scanned": 278,
   "patterns_checked_count": 12,
-  "forbidden_dir_names_count": 6,
+  "forbidden_dir_names_count": 4,
   "total_files_with_hits": 0,
   "total_hits": 0,
   "hits": [],

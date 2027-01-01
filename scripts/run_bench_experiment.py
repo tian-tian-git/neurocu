@@ -524,8 +524,14 @@ def main(argv=None) -> int:
     breakdown_path = out_dir / "raw" / "bench_breakdown.json"
     breakdown_path.write_text(json.dumps(breakdown, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    with tempfile.TemporaryDirectory(prefix="mpl_cache_", dir=str(out_dir)) as tmp_cfg:
-        make_charts(out_dir, report, breakdown, Path(tmp_cfg))
+    charts_ok = True
+    try:
+        with tempfile.TemporaryDirectory(prefix="mpl_cache_", dir=str(out_dir)) as tmp_cfg:
+            make_charts(out_dir, report, breakdown, Path(tmp_cfg))
+    except ImportError as exc:
+        charts_ok = False
+        print(f"[warn] matplotlib not available ({exc}); benchmark JSON data already saved, PNG charts skipped. "
+              "Install with: python -m pip install matplotlib (or pip install -e \".[bench]\")")
 
     print(f"[official] rounds={n_rounds} base_seed={args.base_seed} episodes={report['episodes_total']} elapsed={elapsed_1:.4f}s")
     for arm, block in report["arms"].items():
@@ -533,7 +539,8 @@ def main(argv=None) -> int:
         print(f"[official] {arm}: {o['successes']}/{o['n']} = {o['success_rate']:.4%}, mean_steps={block['mean_steps']}, mean_policy_calls={block['mean_policy_calls']}")
     print(f"[reproduce] identical_non_time_stats={reproducibility['identical_non_time_stats']} identical_full_episodes={reproducibility['identical_full_episodes']}")
     print(f"[breakdown] all_cross_checks_pass={breakdown['all_cross_checks_pass']} direct_run_episode_all_identical={breakdown['direct_run_episode_check']['all_identical']}")
-    print(f"[outputs] wrote {official_json_path.relative_to(out_dir)}, {breakdown_path.relative_to(out_dir)}, charts/*.png, benchmark_charts/*.png under --out")
+    chart_note = ", charts/*.png, benchmark_charts/*.png" if charts_ok else " (PNG charts skipped: matplotlib missing)"
+    print(f"[outputs] wrote {official_json_path.relative_to(out_dir)}, {breakdown_path.relative_to(out_dir)}{chart_note} under --out")
     return 0
 
 
