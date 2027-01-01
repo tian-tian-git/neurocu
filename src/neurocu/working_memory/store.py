@@ -37,6 +37,7 @@ from .types import (
     EvictionEvent,
     StepRecord,
     Subgoal,
+    find_sensitive_key,
     is_sensitive_key,
     norm_tags,
     req_bool,
@@ -341,6 +342,9 @@ class WorkingMemory:
                 req_str(k, "subgoal.meta key", _MAX_TITLE)
                 if is_sensitive_key(k, markers):
                     raise ValueError(f"sensitive meta key in snapshot: {k!r}")
+                nested_hit = find_sensitive_key(v, markers)
+                if nested_hit is not None:
+                    raise ValueError(f"sensitive nested meta key in snapshot: {nested_hit!r}")
                 meta[k] = req_json_value(v, f"subgoal.meta[{k!r}]")
             out.append(Subgoal(title=title, meta=meta,
                                seq=req_int(item["seq"], "subgoal.seq", 1, seq_max),

@@ -18,7 +18,7 @@ from neurocu.contracts import ActionType, BBox, MotorAction, TargetRef, UIElemen
 
 
 # 默认保守禁区属性：密码/ PIN 输入框禁止直接明文 type_text，除非显式 allow_password_typing=True
-DEFAULT_PASSWORD_AID_PATTERNS = ("passwordbox", "passwordfield", "pininput")
+DEFAULT_PASSWORD_AID_PATTERNS = ("passwordbox", "passwordfield", "pininput", "password", "passwd")
 
 MOUSE_ACTION_TYPES = frozenset({
     "click", "double_click", "right_click", "move", "drag",
@@ -95,26 +95,40 @@ class ForbiddenZoneGuard:
         return True, "ok"
 
     @staticmethod
+    def _find_elements(
+        target: Optional[TargetRef],
+        target_elements: Optional[list[UIElement]],
+    ) -> list[UIElement]:
+        """返回全部匹配元素：同名/同 AID/文本子串多命中时逐一检查，防诱饵元素排前绕过禁区判定。"""
+        if target is None or not target_elements:
+            return []
+        by = str(target.by or "").strip().lower()
+        val = target.value
+        out: list[UIElement] = []
+        for el in target_elements:
+            hit = False
+            if by == "index" and isinstance(val, int) and el.index == val:
+                hit = True
+            elif by == "automation_id" and str(val or "") == str(el.automation_id or ""):
+                hit = True
+            elif by == "name" and str(val or "") == str(el.name or ""):
+                hit = True
+            elif by == "text" and str(val or "") and str(val) in str(el.name or ""):
+                hit = True
+            elif by == "runtime_id" and tuple(val or ()) == tuple(el.runtime_id or ()):
+                hit = True
+            if hit:
+                out.append(el)
+        return out
+
+    @classmethod
     def _find_element(
+        cls,
         target: Optional[TargetRef],
         target_elements: Optional[list[UIElement]],
     ) -> Optional[UIElement]:
-        if target is None or not target_elements:
-            return None
-        by = str(target.by or "").strip().lower()
-        val = target.value
-        for el in target_elements:
-            if by == "index" and isinstance(val, int) and el.index == val:
-                return el
-            if by == "automation_id" and str(val or "") == str(el.automation_id or ""):
-                return el
-            if by == "name" and str(val or "") == str(el.name or ""):
-                return el
-            if by == "text" and str(val or "") and str(val) in str(el.name or ""):
-                return el
-            if by == "runtime_id" and tuple(val or ()) == tuple(el.runtime_id or ()):
-                return el
-        return None
+        els = cls._find_elements(target, target_elements)
+        return els[0] if els else None
 
     def _check_element_attributes(self, el: UIElement) -> tuple[bool, str]:
         aid = str(getattr(el, "automation_id", "") or "")
@@ -184,12 +198,13 @@ class ForbiddenZoneGuard:
             if not ok_c or not ok_r:
                 return False, "target_bbox_in_forbidden_zone"
 
-        # 3) 语义 target 若能解析到具体 UIA 元素，查其 bbox 与属性
-        el = self._find_element(action.target, target_elements)
-        if el is not None:
-            ok, reason = self._check_element(el)
-            if not ok:
-                return False, reason
+        # 3) 语义 target 解析到具体 UIA 元素：任一匹配元素命中禁区/禁用属性即拒绝（防诱饵元素排前）
+        matched = self._find_elements(action.target, target_elements)
+        if matched:
+            for el in matched:
+                ok, reason = self._check_element(el)
+                if not ok:
+                    return False, reason
             # S09 修复：只有鼠标类动作按 target 元素位置放行；键盘动作必须继续检查当前活动焦点矩形
             if action_name in MOUSE_ACTION_TYPES:
                 return True, "ok"

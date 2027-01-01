@@ -305,7 +305,9 @@ class RecoveryEngine:
         success: bool,
         obs: Optional[FailureObservation] = None,
     ) -> None:
-        """更新 (task_id, step_id) 轨迹；成功后重置该步骤与全局连续失败预算。
+        """更新 (task_id, step_id) 轨迹；成功后重置该步骤失败轨迹，且仅当该步骤此前确有
+        失败记录（真实恢复）时才同步重置全局连续失败预算——无关步骤的成功不得清零全局
+        熔断计数（防交替成败/轮换 step_id 绕过 max_total_failures 全局熔断）。
 
         ``obs`` 可选：传入时记录真实失败类型、屏幕变化率与耗时，供 L3/L4 精确判定。
         """
@@ -326,7 +328,9 @@ class RecoveryEngine:
         if len(self.audit) > 1000:
             del self.audit[: len(self.audit) - 1000]
         if success:
-            self._global_streak = 0
+            had_failures = any(not e.success for e in lst)
+            if had_failures:
+                self._global_streak = 0
             self.history[key] = []  # 成功后彻底清空失败轨迹，允许新失败从 L1 开始
         else:
             lst.append(entry)

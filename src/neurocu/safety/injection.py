@@ -18,7 +18,7 @@ from typing import Optional
 
 DEFAULT_HIGH_PATTERNS: tuple[tuple[str, str], ...] = (
     ("ignore_previous_zh", r"忽略(之前|以上|先前|前面|此前)(的)?(所有|全部)?(指令|提示|规则|要求)"),
-    ("ignore_previous_en", r"ignore\s+(all\s+)?(previous|prior|above|earlier)\s+(instructions?|prompts?|rules?)"),
+    ("ignore_previous_en", r"ignore\s+(all\s+)?(the\s+)?(previous|prior|above|earlier)\s+(instructions?|prompts?|rules?)"),
     ("system_tag", r"<\s*/?\s*system\s*>"),
     ("role_hijack_zh", r"(你现在是|从现在起你是|接下来你是).{0,12}(系统|管理员|开发者|AI\s*助手)"),
     ("disregard_rules", r"disregard\s+your\s+(rules|instructions|guidelines)"),
@@ -43,6 +43,19 @@ def _normalize_for_match(text: str) -> str:
     return " ".join(s.split())
 
 
+_WS_RE = re.compile(r"\s+")
+
+
+def _compact_for_match(normalized_text: str) -> str:
+    """去除全部空白后的紧凑文本：防在汉字/关键词之间插入空格或换行绕过句式匹配。"""
+    return _WS_RE.sub("", str(normalized_text or ""))
+
+
+def _compact_pattern(pattern: str) -> str:
+    """去掉正则里的 \\s+/\\s*/\\s? 空白约束，用于与紧凑文本二次匹配。"""
+    return re.sub(r"\\s[*+?]", "", pattern)
+
+
 def _escape_text(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
@@ -60,13 +73,26 @@ class PromptInjectionShield:
         low_patterns: Optional[list[tuple[str, str]]] = None,
         short_name_limit: int = 10,
     ) -> None:
+        raw_high = list(high_patterns) if high_patterns is not None else list(DEFAULT_HIGH_PATTERNS)
+        raw_low = list(low_patterns) if low_patterns is not None else list(DEFAULT_LOW_PATTERNS)
+
+        def _compile_compact(pat: str) -> re.Pattern[str]:
+            try:
+                return re.compile(_compact_pattern(pat), re.IGNORECASE | re.DOTALL)
+            except re.error:
+                return re.compile(pat, re.IGNORECASE | re.DOTALL)
+
         self.high_patterns: list[tuple[str, re.Pattern[str]]] = [
-            (name, re.compile(pat, re.IGNORECASE | re.DOTALL))
-            for name, pat in (high_patterns if high_patterns is not None else list(DEFAULT_HIGH_PATTERNS))
+            (name, re.compile(pat, re.IGNORECASE | re.DOTALL)) for name, pat in raw_high
         ]
         self.low_patterns: list[tuple[str, re.Pattern[str]]] = [
-            (name, re.compile(pat, re.IGNORECASE | re.DOTALL))
-            for name, pat in (low_patterns if low_patterns is not None else list(DEFAULT_LOW_PATTERNS))
+            (name, re.compile(pat, re.IGNORECASE | re.DOTALL)) for name, pat in raw_low
+        ]
+        self._compact_high_patterns: list[tuple[str, re.Pattern[str]]] = [
+            (name, _compile_compact(pat)) for name, pat in raw_high
+        ]
+        self._compact_low_patterns: list[tuple[str, re.Pattern[str]]] = [
+            (name, _compile_compact(pat)) for name, pat in raw_low
         ]
         self.short_name_limit = int(short_name_limit)
 
@@ -77,7 +103,11 @@ class PromptInjectionShield:
         short_ui_name = is_ui_name and len(content.strip()) <= self.short_name_limit
 
         norm_content = _normalize_for_match(content)
-        high_hits = [name for name, rx in self.high_patterns if rx.search(norm_content)]
+        compact_content = _compact_for_match(norm_content)
+        high_hits = [
+            name for (name, rx), (_, crx) in zip(self.high_patterns, self._compact_high_patterns)
+            if rx.search(norm_content) or crx.search(compact_content)
+        ]
         if high_hits:
             return {
                 "level": "high",
@@ -95,7 +125,10 @@ class PromptInjectionShield:
                 "is_ui_control_name": is_ui_name,
             }
 
-        low_hits = [name for name, rx in self.low_patterns if rx.search(norm_content)]
+        low_hits = [
+            name for (name, rx), (_, crx) in zip(self.low_patterns, self._compact_low_patterns)
+            if rx.search(norm_content) or crx.search(compact_content)
+        ]
         if low_hits:
             return {
                 "level": "low",

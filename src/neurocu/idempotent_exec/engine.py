@@ -15,6 +15,13 @@ from .types import (
 )
 
 
+def _strict_equal(actual: Any, expected: Any) -> bool:
+    """类型严格的相等：拒绝 bool 与 int 互判相等（Python 中 True == 1 会导致探针误判）。"""
+    if isinstance(actual, bool) or isinstance(expected, bool):
+        return isinstance(actual, bool) and isinstance(expected, bool) and actual == expected
+    return actual == expected
+
+
 class ProbeError(ValueError):
     """未知或格式错误的幂等探针。"""
 
@@ -62,7 +69,7 @@ class IdempotentTransactionRunner:
             field = probe.get("field")
             fields = state.get("fields") or {}
             # 字段不存在时不允许与 expected=None 误判相等
-            return field in fields and fields[field] == probe.get("expected")
+            return field in fields and _strict_equal(fields[field], probe.get("expected"))
         if kind == "field_contains":
             fields = state.get("fields") or {}
             field = probe.get("field")
@@ -102,7 +109,7 @@ class IdempotentTransactionRunner:
         # 多字段表单动作：所有目标字段都必须达成，缺一个即未达成
         if isinstance(action.get("fields"), dict) and action["fields"]:
             for f, expected in action["fields"].items():
-                if f not in fields or fields[f] != expected:
+                if f not in fields or not _strict_equal(fields[f], expected):
                     return False
             return True
 
@@ -118,8 +125,8 @@ class IdempotentTransactionRunner:
                     expected_after = str(pre_fields.get(field) or "") + str(value)
                     return actual == expected_after
                 return actual.endswith(str(value)) and str(value) != ""
-            # set_field 等赋值动作：精确相等
-            return field in fields and fields[field] == value
+            # set_field 等赋值动作：精确相等（类型严格，防 True/1 误判）
+            return field in fields and _strict_equal(fields[field], value)
 
         if action.get("window_title"):
             return cls.evaluate_probe(
@@ -267,8 +274,9 @@ class IdempotentTransactionRunner:
                 self._emit(ctx, "ATTEMPT_UNVERIFIED", step.step_id, attempt=attempt,
                            execute_ok=ok_flag, execute_error=res.get("error"))
                 if attempt < step.max_attempts:
-                    # 重试前重新探针（含多次 settle 后复查），防止慢刷新导致重复输入
-                    retry_probe = post_probe if post_probe is not None else probe
+                    # 重试前重新探针（含多次 settle 后复查），防止慢刷新导致重复输入；
+                    # 若幂等前置探针已确认动作目标达成，即使显式 postcondition 尚未满足也绝不再执行一次
+                    # 物理动作（防重复输入/重复发送）。
                     recovered = False
                     for check_idx in range(1 + self.extra_probe_checks):
                         if self.retry_settle_s > 0:
@@ -282,13 +290,15 @@ class IdempotentTransactionRunner:
                         if retry_state is None:
                             continue
                         pre_state = retry_state
-                        retry_ok = (
-                            self.evaluate_probe(retry_probe, retry_state)
-                            if retry_probe is not None
-                            else self.check_postcondition(
+                        retry_ok = False
+                        if post_probe is not None and self.evaluate_probe(post_probe, retry_state):
+                            retry_ok = True
+                        if not retry_ok and probe is not None and self.evaluate_probe(probe, retry_state):
+                            retry_ok = True
+                        if not retry_ok and post_probe is None and probe is None:
+                            retry_ok = self.check_postcondition(
                                 step, probe, action, post_probe, pre_state, retry_state, res
                             )
-                        )
                         if retry_ok:
                             done = True
                             executed += 1

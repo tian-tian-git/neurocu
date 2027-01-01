@@ -18,12 +18,14 @@ from __future__ import annotations
 
 import re
 
-from .schema import DATE_DAY_RE, DATE_MONTH_RE, SkillMacro
+from .schema import DATE_DAY_RE, DATE_MONTH_RE, DEFAULT_SENSITIVE_TERMS, SkillMacro
 from .slots import bind_postcondition, bind_text, macro_slot_refs
 from .resolver import resolve_locator
 
 _INT_RE = re.compile(r"^[+-]?\d+$")
 DEFAULT_POST_RETRIES = 3
+# 安全基线禁词：无论宏的 guard/safety 声明是否被清空都必须生效（防篡改宏绕过路径穿越拦截）
+_BASELINE_FORBIDDEN_TERMS = ("..", "\x00")
 
 
 def validate_slot_values(macro: SkillMacro, slot_values):
@@ -103,7 +105,9 @@ class MacroRunner:
         return (1920, 1080)
 
     def _check_forbidden(self, guard, safety, *texts):
-        terms = list((guard or {}).get("forbidden_terms", [])) + list(safety.get("forbidden_terms", []))
+        terms = list(_BASELINE_FORBIDDEN_TERMS)
+        terms += list((guard or {}).get("forbidden_terms", []) or [])
+        terms += list((safety or {}).get("forbidden_terms", []) or [])
         for text in texts:
             if not isinstance(text, str):
                 continue
@@ -111,6 +115,29 @@ class MacroRunner:
                 if term and term in text:
                     return term
         return None
+
+    @staticmethod
+    def _macro_touches_sensitive(macro) -> bool:
+        """独立重算宏是否触及敏感动作词（与蒸馏器同口径），不信任可被篡改的 safety.requires_approval 声明。"""
+        haystacks: list[str] = []
+        for step in macro.steps:
+            if step.input_value:
+                haystacks.append(str(step.input_value))
+            spec = step.locator_spec
+            if spec is not None:
+                for loc in spec.locators:
+                    if not isinstance(loc, dict):
+                        continue
+                    for key in ("name", "value", "anchor"):
+                        v = loc.get(key)
+                        if isinstance(v, str) and v:
+                            haystacks.append(v)
+        for text in haystacks:
+            low = text.lower()
+            for term in DEFAULT_SENSITIVE_TERMS:
+                if str(term).lower() in low:
+                    return True
+        return False
 
     def _resolve_step(self, step, controls, screen_size):
         if step.locator_spec is None:
@@ -129,7 +156,8 @@ class MacroRunner:
             result.update(status="invalid_slots", reason="；".join(errors))
             return result
 
-        if macro.safety.get("requires_approval") and not approved:
+        derived_sensitive = self._macro_touches_sensitive(macro)
+        if (macro.safety.get("requires_approval") or derived_sensitive) and not approved:
             result.update(status="needs_approval", reason="宏含敏感动作（requires_approval=True），需显式 approved=True 才能执行")
             return result
 

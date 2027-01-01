@@ -137,6 +137,8 @@ class ApprovalLedger:
             ),
             "target_by": target.by if target is not None else None,
             "target_value": target_value,
+            # 孪生按钮消歧上下文必须进摘要：同一 by/value 换 context_hint 即不同实质目标，防审批令牌跨目标复用
+            "target_context_hint": str(target.context_hint or "") if target is not None else None,
             "text": _norm_action_text(action),
             "scroll_x": int(action.scroll_x or 0),
             "scroll_y": int(action.scroll_y or 0),

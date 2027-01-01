@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import math
 from typing import Callable, Optional, Union
 
 from neurocu.contracts import ActionType, BBox, MotorAction, UIElement
@@ -93,6 +94,7 @@ class SecurityGate:
         context_tag: str = "",
         approval_token: Optional[ApprovalToken] = None,
         now_ms: Optional[float] = None,
+        current_exact_roi_hash: str = "",
     ) -> tuple[str, str]:
         """返回 ``(decision, reason)``，decision ∈ {'allow','needs_approval','deny'}。"""
         # 1) 禁区硬底线
@@ -101,6 +103,17 @@ class SecurityGate:
             if reason == "focus_unknown_conservative_approval":
                 return "needs_approval", reason
             return "deny", reason
+        # 1.5) 绑定后的实际落点同样必须过禁区硬底线（action 无 x/y 且 target 未解析时不得绕过）
+        if resolved_point is not None:
+            try:
+                px, py = float(resolved_point[0]), float(resolved_point[1])
+            except (TypeError, ValueError, IndexError, KeyError):
+                return "deny", "invalid_resolved_point"
+            if not (math.isfinite(px) and math.isfinite(py)):
+                return "deny", "non_finite_point"
+            ok_pt, pt_reason = self.forbidden.check_mouse_point(px, py)
+            if not ok_pt:
+                return "deny", pt_reason
 
         # 2) 反提示注入：S17 修复——high 级劫持句式默认对所有 action.text 评估（不再 opt-in 失明），
         # low 级可疑措辞仍在显式不可信标志下做 risk 升级，避免误伤普通合法文本输入。
@@ -146,6 +159,7 @@ class SecurityGate:
             current_roi_hash,
             self.effective_context_tag(context_tag),
             now_ms=now_ms,
+            current_exact_roi_hash=current_exact_roi_hash,
         )
         if ok:
             return "allow", "approved_token_consumed"

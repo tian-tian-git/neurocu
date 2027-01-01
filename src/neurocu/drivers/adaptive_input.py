@@ -20,6 +20,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wt
 import json
+import math
 import time
 from typing import Any, Callable, Optional
 
@@ -110,6 +111,14 @@ def make_client_lparam(x: int, y: int) -> int:
     return ((int(y) & 0xFFFF) << 16) | (int(x) & 0xFFFF)
 
 
+def _finite_xy(x: Any, y: Any) -> bool:
+    """坐标是否可转有限浮点（防 NaN/Inf/非数字进入 int(round(...)) 抛出未捕获异常）。"""
+    try:
+        return math.isfinite(float(x)) and math.isfinite(float(y))
+    except (TypeError, ValueError):
+        return False
+
+
 class AdaptiveInputDriver(Driver):
     """多通道自适应文本/点击驱动：UIA → WM_CHAR/Win32 消息 →（可选关闭的）硬件 SendInput。"""
 
@@ -169,13 +178,20 @@ class AdaptiveInputDriver(Driver):
     def _send_msg(self, hwnd: int, msg: int, wparam: int, lparam: int) -> int:
         return int(_u32.SendMessageW(wt.HWND(hwnd), int(msg), int(wparam), int(lparam)))
 
+    def _get_ancestor(self, hwnd: int, flags: int) -> int:
+        """读取祖先窗口句柄的薄封装（便于离线 mock，不发送任何输入）。"""
+        try:
+            return int(_u32.GetAncestor(wt.HWND(int(hwnd)), int(flags)) or 0)
+        except Exception:
+            return 0
+
     def _focus_hwnd(self, hwnd: int) -> None:
         """聚焦目标窗口并激活顶层窗口（Electron 需 AttachThreadInput + SetForegroundWindow/SetActiveWindow 才会接收 WM_CHAR）。"""
         if not hwnd:
             return
         cur_tid = int(ctypes.windll.kernel32.GetCurrentThreadId())
         tgt_tid = int(_u32.GetWindowThreadProcessId(wt.HWND(hwnd), None) or 0)
-        root = int(_u32.GetAncestor(wt.HWND(hwnd), 1) or hwnd)  # GA_ROOT = 1
+        root = int(self._get_ancestor(hwnd, 1) or hwnd)  # GA_ROOT = 1
         attached = False
         try:
             if tgt_tid and tgt_tid != int(cur_tid):
@@ -284,6 +300,37 @@ class AdaptiveInputDriver(Driver):
             )
         return title
 
+    def _top_hwnd(self, hwnd: int) -> int:
+        """返回所属顶层窗口句柄（GA_ROOT=2）；查询失败回退自身。"""
+        if not hwnd:
+            return 0
+        return int(self._get_ancestor(int(hwnd), 2) or int(hwnd))
+
+    def _dest_allowed(self, hwnd: int) -> bool:
+        """目标窗口/控件是否属于白名单窗口家族（自身标题或所属顶层窗口标题命中白名单）。"""
+        if not hwnd:
+            return False
+        seen: list[int] = []
+        for h in (int(hwnd), self._top_hwnd(hwnd)):
+            if not h or h in seen:
+                continue
+            seen.append(h)
+            try:
+                title = self._window_title(h)
+            except Exception:
+                title = ""
+            if title and self._title_allowed(title):
+                return True
+        return False
+
+    def _guard_dest(self, hwnd: int, role: str = "target_hwnd") -> None:
+        """真发前置 FailSafe：任何承载输入/焦点/消息的目标句柄都必须属于白名单窗口家族，
+        防以白名单 main_hwnd 夹带非白名单 edit_hwnd / target_hwnd / target_el.hwnd 向敏感窗口写入。"""
+        if not self._dest_allowed(hwnd):
+            raise PermissionError(
+                f"adaptive_input refused: {role} hwnd={int(hwnd or 0)} is not within any whitelisted window title"
+            )
+
     def _resolve_target(self, main_hwnd: int, target_el: Optional[Any], edit_hwnd: Optional[int]) -> Optional[Any]:
         if target_el is not None:
             return target_el
@@ -293,7 +340,9 @@ class AdaptiveInputDriver(Driver):
             return None
         cands = [
             e for e in (els or [])
-            if e.control_type in ("Edit", "Document") or "Value" in tuple(getattr(e, "patterns", ()) or ())
+            if (e.control_type in ("Edit", "Document") or "Value" in tuple(getattr(e, "patterns", ()) or ()))
+            and bool(getattr(e, "is_enabled", True))
+            and not bool(getattr(e, "is_offscreen", False))
         ]
         if not cands:
             return None
@@ -301,32 +350,66 @@ class AdaptiveInputDriver(Driver):
         cands.sort(key=lambda e: (0 if e.control_type == "Edit" else 1, -e.bbox.area))
         return cands[0]
 
+    def _read_wm_text(self, hwnd: int) -> tuple[str, Optional[str]]:
+        """通过 WM_GETTEXTLENGTH/WM_GETTEXT 读取控件文本。
+
+        返回 (state, text)，state ∈ {"ok", "empty", "chrome_blind", "fail"}：
+        - fail 表示长度与读取结果不一致/调用异常，调用方必须按「未知」处理，绝不当作空串；
+        - chrome_blind 表示 Chromium 渲染窗口对 WM_GETTEXT 恒返回空串的感受器盲区。
+        """
+        if not hwnd:
+            return "fail", None
+        try:
+            n = int(self._send_msg(hwnd, WM_GETTEXTLENGTH, 0, 0))
+            if not (0 <= n <= 2_000_000):
+                return "fail", None
+            buf = ctypes.create_unicode_buffer(n + 2)
+            got = int(self._send_msg(hwnd, WM_GETTEXT, n + 1, ctypes.addressof(buf)))
+            if got < 0 or got > n + 1:
+                return "fail", None
+            txt = buf[:got]
+            if not txt:
+                if self._class_name(hwnd) == "Chrome_RenderWidgetHostHWND":
+                    return "chrome_blind", None
+                if n > 0:
+                    return "fail", None  # 长度声称非空却未读到文本：读值不一致，保守按未知处理
+                return "empty", ""
+            return "ok", txt
+        except Exception:
+            return "fail", None
+
     def _read_text_best(self, target_el: Optional[Any], edit_hwnd: Optional[int], main_hwnd: int) -> Optional[str]:
         if target_el is not None:
+            val: Any = None
             try:
                 val = self.proprio.read_value(target_el, hwnd_hint=int(edit_hwnd or main_hwnd or 0))
-                if isinstance(val, str):
-                    if _is_placeholder_text(val):
-                        return ""  # 占位符伪信号视为空输入框，防止把提示语拼进正文或误拦覆盖
-                    return val
             except Exception:
-                pass
-        hwnd = int(edit_hwnd or (getattr(target_el, "hwnd", 0) if target_el else 0) or 0)
-        if hwnd:
-            try:
-                n = int(self._send_msg(hwnd, WM_GETTEXTLENGTH, 0, 0))
-                if 0 <= n <= 2_000_000:
-                    buf = ctypes.create_unicode_buffer(n + 2)
-                    got = int(self._send_msg(hwnd, WM_GETTEXT, n + 1, ctypes.addressof(buf)))
-                    if got >= 0:
-                        txt = buf[:got]
-                        if not txt and self._class_name(hwnd) == "Chrome_RenderWidgetHostHWND":
-                            return None  # Chromium 对 WM_GETTEXT 恒返回空串（感受器盲区），不能当作输入框为空
+                val = None
+            if isinstance(val, str):
+                if _is_placeholder_text(val):
+                    return ""  # 占位符伪信号视为空输入框，防止把提示语拼进正文或误拦覆盖
+                if val != "":
+                    return val
+                # 感受器返回空串：用控件原生 WM 文本交叉校验，防止「真实框非空但 read_value 返回空串」
+                # 被当作空框放行未确认覆盖（防覆盖核心闸门）
+                hwnd_guard = int(edit_hwnd or getattr(target_el, "hwnd", 0) or 0)
+                if hwnd_guard:
+                    state, txt = self._read_wm_text(hwnd_guard)
+                    if state == "ok" and txt:
                         if _is_placeholder_text(txt):
                             return ""
                         return txt
-            except Exception:
-                return None
+                    if state == "fail":
+                        return None
+                return ""
+        hwnd = int(edit_hwnd or (getattr(target_el, "hwnd", 0) if target_el else 0) or 0)
+        if hwnd:
+            state, txt = self._read_wm_text(hwnd)
+            if state in ("ok", "empty"):
+                if txt and _is_placeholder_text(txt):
+                    return ""
+                return txt
+            return None  # chrome_blind / fail：感受器盲区或读取不一致，绝不当作空串
         return None
 
     def _verify_text(self, expected: str, old_base: Optional[str], eff_new: str, mode: str,
@@ -500,6 +583,7 @@ class AdaptiveInputDriver(Driver):
         if not self.allow_real_input:
             return self._build_result(act, "dry_run", "dry_run", started, "dry_run press_enter VK_RETURN", [], False, evidence=EvidenceLevel.L1_DISPATCHED)
         self._guard_real(main_hwnd)
+        self._guard_dest(dest, "target_hwnd")
         self._focus_hwnd(dest)
         ok_d = self._post_msg(dest, WM_KEYDOWN, VK_RETURN, (0x1C << 16) | 1)
         time.sleep(0.04)
@@ -542,7 +626,14 @@ class AdaptiveInputDriver(Driver):
 
         self._guard_real(main_hwnd)  # 白名单不符直接抛 PermissionError（零动作）
 
+        # 目标/编辑子句柄必须属于白名单窗口家族：防用白名单 main_hwnd 夹带非白名单 edit_hwnd/target_el 写入敏感窗口
+        if edit_hwnd:
+            self._guard_dest(int(edit_hwnd), "edit_hwnd")
+        if target_el is not None and getattr(target_el, "hwnd", 0):
+            self._guard_dest(int(target_el.hwnd), "target_el.hwnd")
         target = self._resolve_target(main_hwnd, target_el, edit_hwnd)
+        if target is not None and not edit_hwnd and getattr(target, "hwnd", 0):
+            self._guard_dest(int(target.hwnd), "target.hwnd")
         hwnd_hint = int(edit_hwnd or (getattr(target, "hwnd", 0) if target else 0) or main_hwnd or 0)
         old_text = self._read_text_best(target, edit_hwnd, main_hwnd)
         attempts: list[dict[str, Any]] = []
@@ -560,6 +651,8 @@ class AdaptiveInputDriver(Driver):
             current_value=str(cur_for_guard),
             selection_start=len(cur_for_guard),
             selection_end=len(cur_for_guard),
+            is_readonly=bool(getattr(target, "is_readonly", False)),
+            is_enabled=bool(getattr(target, "is_enabled", True)),
             enter_submits=bool(chat_mode),
         )
         intent = EditIntent(
@@ -638,6 +731,7 @@ class AdaptiveInputDriver(Driver):
         # 通道 B：WM_CHAR（聚焦 + EM_SETSEL 到末尾/选区后逐字 WM_CHAR，换行过滤）
         wm_hwnd = self._find_target_hwnd_for_wm(int(main_hwnd), target, edit_hwnd)
         if wm_hwnd:
+            self._guard_dest(int(wm_hwnd), "wm_target_hwnd")
             t0 = time.perf_counter()
             # 以通道 B 前的最新读值作为追加基线（防通道 A 部分写入后重复拼接）
             base_b = self._read_text_best(target, edit_hwnd, main_hwnd) if mode == "append" else old_text
@@ -653,7 +747,8 @@ class AdaptiveInputDriver(Driver):
             focus_xy = None
             if target is not None and getattr(target, "bbox", None) is not None:
                 bb = target.bbox
-                if (getattr(bb, "w", 0) or 0) > 0 and (getattr(bb, "h", 0) or 0) > 0:
+                if ((getattr(bb, "w", 0) or 0) > 0 and (getattr(bb, "h", 0) or 0) > 0
+                        and _finite_xy(getattr(bb, "cx", None), getattr(bb, "cy", None))):
                     focus_xy = (float(bb.cx), float(bb.cy))
             dispatch_ok, binfo = self._channel_b_wm_char(int(wm_hwnd), eff_b, mode, base_b, target_focus_xy=focus_xy)
             ver_ok = _attempt_verify(expected_full if verify_fn is not None else (exp_local_b or ""), exp_local_b)
@@ -744,6 +839,10 @@ class AdaptiveInputDriver(Driver):
             )
 
         self._guard_real(main_hwnd)
+        if target_el is not None and getattr(target_el, "hwnd", 0):
+            self._guard_dest(int(target_el.hwnd), "target_el.hwnd")
+        if dest_hwnd:
+            self._guard_dest(int(dest_hwnd), "dest_hwnd")
         attempts: list[dict[str, Any]] = []
 
         # 1) UIA Invoke（给了 target_el 时）
@@ -776,17 +875,24 @@ class AdaptiveInputDriver(Driver):
             if rh:
                 post_hwnd = int(rh)
         if post_hwnd:
+            self._guard_dest(int(post_hwnd), "post_hwnd")
             t0 = time.perf_counter()
             if client_xy is not None:
                 mx, my = float(client_xy[0]), float(client_xy[1])
-                sx, sy = self._client_to_screen(int(main_hwnd), mx, my)
-                tx, ty = self._screen_to_client(post_hwnd, sx, sy)
-            elif bbox is not None and (getattr(bbox, "w", 0) or 0) > 0 and (getattr(bbox, "h", 0) or 0) > 0:
+                if _finite_xy(mx, my):
+                    sx, sy = self._client_to_screen(int(main_hwnd), mx, my)
+                    tx, ty = self._screen_to_client(post_hwnd, sx, sy)
+                else:
+                    tx, ty = self._client_center(post_hwnd)
+            elif (bbox is not None and (getattr(bbox, "w", 0) or 0) > 0 and (getattr(bbox, "h", 0) or 0) > 0
+                    and _finite_xy(getattr(bbox, "cx", None), getattr(bbox, "cy", None))):
                 # target_el.bbox 为屏幕物理像素坐标（BBox.x/y/w/h，cx/cy 为中心屏幕坐标）
                 cx_scr = float(bbox.cx)
                 cy_scr = float(bbox.cy)
                 tx, ty = self._screen_to_client(post_hwnd, int(round(cx_scr)), int(round(cy_scr)))
             else:
+                tx, ty = self._client_center(post_hwnd)
+            if not _finite_xy(tx, ty):
                 tx, ty = self._client_center(post_hwnd)
             lp = make_client_lparam(int(round(tx)), int(round(ty)))
             self._focus_hwnd(post_hwnd)

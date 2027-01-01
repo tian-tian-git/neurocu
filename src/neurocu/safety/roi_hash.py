@@ -12,7 +12,11 @@
 """
 from __future__ import annotations
 
+import re
+
 from neurocu.contracts import BBox
+
+_HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
 
 
 
@@ -106,11 +110,9 @@ def hamming_distance(h1: str, h2: str) -> int:
         raise ValueError("hash values must be hex strings")
     if len(h1) != len(h2):
         raise ValueError("hash length mismatch")
-    try:
-        a, b = int(h1, 16), int(h2, 16)
-    except ValueError as exc:
-        raise ValueError("invalid hex hash") from exc
-    return (a ^ b).bit_count()
+    if not (_HEX_RE.match(h1) and _HEX_RE.match(h2)):
+        raise ValueError("invalid hex hash")
+    return (int(h1, 16) ^ int(h2, 16)).bit_count()
 
 
 def exact_roi_hash(

@@ -4,6 +4,15 @@ All notable changes to NeuroCU are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/). All test counts below are real local runs (`pytest tests -p no:cacheprovider`), with zero deleted assertions.
 
+## [0.9.5] - 2027-01-01 — MM4 安全护栏对抗红队补丁（2254 tests）
+
+### Security（13 个补丁闭环 51 个红队 POC，修复后 0 攻破）
+- 目标句柄白名单强制校验（`AdaptiveInputDriver` 对 `edit_hwnd` / `target_hwnd` / `target_el.hwnd` 的最终投递窗口逐一校验，封死跨窗口旁路 P0）。
+- 审批摘要绑定 `context_hint`（封死同名按钮跨上下文 token 复用 P0）；安全门 `resolved_point` 传递与禁区多匹配全查、密码框 `automation_id` 识别、反注入空白拆字与严格 ROI hex 检查。
+- 技能组块回放审批与禁词派生自动作/基线（防篡改宏绕过审批与路径注入）；幂等重试前置探针完整核验与严格 `bool`/`int` 比较；自愈全局连败计数防交替 step_id 绕过。
+- `AdaptiveInputDriver` 跨通道 `read_value` 空串交叉核验防误覆盖非空框、禁用/离屏目标过滤与 NaN bbox 异常安全化；`working_memory` 键名归一化递归脱敏（覆盖 camelCase `apiKey` / 连字符 / 点分）及 `restore` 拒收嵌套敏感键。
+- 验证：51 个红队 POC 全部转为 `BLOCKED_SAFE`（0 攻破、0 `ERROR_IN_POC`）；601 项基线测试补丁前后全过；全量 **`2254 passed in 66.85s (0:01:06)`**。
+
 ## [0.9.4] - 2027-01-01 — MM3 对抗红队安全加固（2254 tests）
 
 ### Security（16 个补丁修复 39/41 对抗 POC，P0/P1 攻破清零）

@@ -28,6 +28,7 @@ __all__ = [
     "DEFAULT_SUMMARY_LIMIT",
     "is_sensitive_key",
     "sanitize_meta",
+    "find_sensitive_key",
     "truncate_summary",
     "tokenize",
 ]
@@ -45,10 +46,70 @@ _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
 # ---------------------------------------------------------------------------
 # 纯工具函数
 # ---------------------------------------------------------------------------
+def _compact_key(key: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(key).lower())
+
+
 def is_sensitive_key(key: str, markers: Sequence[str] = DEFAULT_SENSITIVE_MARKERS) -> bool:
-    """键名（lower 后）包含任一敏感标记子串即视为敏感。"""
-    lowered = key.lower()
-    return any(str(m).lower() in lowered for m in markers)
+    """键名（lower / 去分隔符后）包含任一敏感标记子串即视为敏感。
+
+    同时覆盖 camelCase 与连字符写法：api_key 标记可命中 apiKey、x-api-key 等键名。
+    """
+    lowered = str(key).lower()
+    compact = _compact_key(lowered)
+    for m in markers:
+        ms = str(m).lower()
+        if ms in lowered:
+            return True
+        mc = _compact_key(ms)
+        if mc and mc in compact:
+            return True
+    return False
+
+
+_DROP = object()
+
+
+def _sanitize_json_value(value: Any, markers: Sequence[str]) -> Any:
+    """递归剔除任意嵌套层级（dict / list / tuple）中带敏感标记的键。"""
+    if isinstance(value, Mapping):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            if not isinstance(k, str) or is_sensitive_key(k, markers):
+                continue
+            sv = _sanitize_json_value(v, markers)
+            if sv is not _DROP:
+                out[k] = sv
+        return out
+    if isinstance(value, (list, tuple)):
+        items: list[Any] = []
+        for item in value:
+            sv = _sanitize_json_value(item, markers)
+            if sv is not _DROP:
+                items.append(sv)
+        return items
+    try:
+        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError):
+        return _DROP
+    return json.loads(encoded)
+
+
+def find_sensitive_key(value: Any, markers: Sequence[str] = DEFAULT_SENSITIVE_MARKERS) -> str | None:
+    """递归查找任意层级 dict 中的敏感键，命中返回键名，否则 None（restore 校验用）。"""
+    if isinstance(value, Mapping):
+        for k, v in value.items():
+            if isinstance(k, str) and is_sensitive_key(k, markers):
+                return k
+            hit = find_sensitive_key(v, markers)
+            if hit is not None:
+                return hit
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            hit = find_sensitive_key(item, markers)
+            if hit is not None:
+                return hit
+    return None
 
 
 def sanitize_meta(
@@ -57,7 +118,7 @@ def sanitize_meta(
 ) -> dict[str, Any]:
     """只保留 ``str -> JSON 可序列化值`` 的键值对。
 
-    - 含敏感标记的键整键剔除（键与值都不进入存储/快照/上下文包）；
+    - 含敏感标记的键整键剔除（含任意嵌套层级 dict/list 中的敏感键，键与值都不进入存储/快照/上下文包）；
     - 非字符串键、不可 JSON 序列化（含 NaN/Inf）的值静默丢弃；
     - 通过 JSON 往返做深拷贝与规范化（tuple→list），杜绝外部别名修改。
     """
@@ -67,11 +128,10 @@ def sanitize_meta(
     for k, v in meta.items():
         if not isinstance(k, str) or is_sensitive_key(k, markers):
             continue
-        try:
-            encoded = json.dumps(v, ensure_ascii=False, allow_nan=False)
-        except (TypeError, ValueError):
+        sv = _sanitize_json_value(v, markers)
+        if sv is _DROP:
             continue
-        out[k] = json.loads(encoded)
+        out[k] = sv
     return out
 
 
