@@ -194,6 +194,14 @@ NeuroCU 不靠“自己说安全”，而是让独立红队智能体编写 **41 
   - **`read_value` 空串假阴性覆盖保护（P1）**：跨通道二次读值核验，避免单一读值接口异常返回 `""` 时把非空真实文本框误判为空框而未经确认覆盖。
   - 同步加固：禁用/离屏输入框过滤、非有限点击 bbox 拦截、禁区多匹配全量遍历与密码框 automation_id 覆盖、反注入盾空白拆字归一化、ROI 哈希严格 hex 校验、幂等重试前置探针全量复核与严格类型比较、宏越界与交替成败绕过全局连败熔断修复、工作记忆 camelCase/嵌套敏感键递归脱敏与恢复拒收。
 
+## 深度文档导航（详版对标 · 架构导读 · 贡献指南）
+
+- [与主流 Computer Use 方案深度对比（含 KimiCU 专章）](docs/COMPARISON.md)：覆盖 KimiCU 与 OpenAI CUA/Operator、Anthropic Computer Use、UI-TARS、OS-Atlas、SeeClick、Microsoft UFO 的逐维对比、可核实来源链接、客观差异与取长补短改进方向；
+- [源码架构导读与二次开发指南](docs/ARCHITECTURE_GUIDE.md)：按六大仿生根儿对应真实模块与类名，含分层 Mermaid 架构图、三次最小调用可运行代码骨架与质量门禁说明；
+- [贡献指南](CONTRIBUTING.md)：开发环境、提交规范、新增模块安全与测试硬规范、PR 检查清单与漏洞报告方式。
+
+---
+
 ## 与 KimiCU 对比（精简）
 
 > KimiCU 是 Kimi Work 桌面内置的 MCP Computer Use 插件（`@kimi/cu`）。下表来自 **2027-01-01 特定本机环境实测，非官方基准**。完整数据、口径差异说明与 KimiCU 优势分析见 [`docs/COMPARISON_KIMICU.md`](docs/COMPARISON_KIMICU.md)。
