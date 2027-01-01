@@ -279,22 +279,25 @@ def test_cli_scan_readonly_rows_limit(capsys):
 
 def test_cli_dry_demo_json_forces_dry_run(capsys):
     from neurocu import cli
-    assert cli.main(["dry-demo", "--task", "保存"]) == 0
+    assert cli.main(["dry-demo", "--task", "保存", "--fixture", "demo-save"]) == 0
     out = capsys.readouterr().out
     data = json.loads(out)
     assert data["is_dry_run_driver"] is True and data["driver_class"] == "DryRunDriver"
     assert data["real_input_sent"] is False and data["all_driver_results_dry_run"] is True
     assert data["steps_executed"] == data["dry_run_driver_history_len"] and data["steps_executed"] >= 1
+    assert data["completed"] is True and data["fixture"] == "demo-save"
     assert _COORD_PAIR_RE.search(data["history_text"]) is None
 
 
 def test_cli_module_subprocess_runs_with_sys_executable():
     env = dict(os.environ)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PYTHONPATH"] = _SRC + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     proc = subprocess.run(
-        [sys.executable, "-B", "-m", "neurocu", "dry-demo", "--task", "保存"],
+        [sys.executable, "-B", "-m", "neurocu", "dry-demo", "--task", "保存", "--fixture", "demo-save"],
         cwd=str(_ROOT), env=env, capture_output=True, text=True, timeout=30, encoding="utf-8",
     )
     assert proc.returncode == 0, proc.stderr
     data = json.loads(proc.stdout)
     assert data["real_input_sent"] is False and data["is_dry_run_driver"] is True
+    assert data["driver_class"] == "DryRunDriver" and data["steps_executed"] >= 1 and data["completed"] is True

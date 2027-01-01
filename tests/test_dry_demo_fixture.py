@@ -144,3 +144,44 @@ def test_parser_fixture_default_and_choice():
     p = cli.build_parser()
     assert p.parse_args(["dry-demo"]).fixture is None
     assert p.parse_args(["dry-demo", "--fixture", "demo-save"]).fixture == "demo-save"
+
+
+class _CountingOfflineUia:
+    """记录构造次数的假 UIAProprioceptor，接口对齐但绝不触真实桌面。"""
+
+    instances: list["_CountingOfflineUia"] = []
+
+    def __init__(self) -> None:
+        self.__class__.instances.append(self)
+        self.scan_calls = 0
+        self._elements = cli.build_demo_save_fixture_elements()
+
+    def scan(self, hwnd=None, max_nodes=1000, max_depth=12, timeout_s=4.0):
+        self.scan_calls += 1
+        return list(self._elements), 10001
+
+    def foreground_info(self):
+        return {"hwnd": 10001, "title": "离线Mock", "pid": 1}
+
+
+def test_default_dry_demo_constructs_real_uia_proprioceptor(monkeypatch):
+    import neurocu.runtime as rt_mod
+
+    _CountingOfflineUia.instances = []
+    monkeypatch.setattr(rt_mod, "UIAProprioceptor", _CountingOfflineUia)
+    res = cli.run_dry_demo("保存")
+    assert len(_CountingOfflineUia.instances) == 1
+    assert _CountingOfflineUia.instances[0].scan_calls >= 1
+    assert "fixture" not in res
+    assert res["is_dry_run_driver"] is True and res["real_input_sent"] is False
+
+
+def test_fixture_dry_demo_construction_count_zero(monkeypatch):
+    import neurocu.runtime as rt_mod
+
+    _CountingOfflineUia.instances = []
+    monkeypatch.setattr(rt_mod, "UIAProprioceptor", _CountingOfflineUia)
+    res = cli.run_dry_demo("保存", fixture="demo-save")
+    assert _CountingOfflineUia.instances == []
+    assert res["fixture"] == "demo-save" and res["completed"] is True
+    assert res["is_dry_run_driver"] is True and res["real_input_sent"] is False
