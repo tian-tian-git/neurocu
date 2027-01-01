@@ -59,14 +59,18 @@ class WindowOcclusionChecker:
        返回其下方真实可接收点击的窗口句柄——这正是我们判断“用户点下去会落到谁”所期望的语义。
     2. `GA_ROOTOWNER` 陷阱：被主窗口 owned 的模态对话框/Toplevel 的 `GetAncestor(hwnd, GA_ROOTOWNER)` 返回的是
        主窗口句柄而非弹窗自身。因此不能仅凭 `GA_ROOTOWNER` 相等判定“未遮挡”；本实现优先沿 `WS_CHILD` 祖先链
-       与 `WindowFromPoint` 直接返回的 HWND 做严格祖先/后代关系比对，只有 `target_hwnd==0` 时才退化为返回不遮挡。
+       与 `WindowFromPoint` 直接返回的 HWND 做严格祖先/后代关系比对；`target_hwnd==0` 或句柄失效时不误报遮挡，
+       而有效句柄遇非有限坐标或 USER32 异常时 fail-closed 返回 `(True, 0)`。
     """
 
     @staticmethod
     def _window_from_point(px: float, py: float) -> int:
         if _USER32 is None:
             return 0
-        pt = _POINT(int(math.floor(float(px))), int(math.floor(float(py))))
+        fx, fy = float(px), float(py)
+        if not (math.isfinite(fx) and math.isfinite(fy)):
+            raise ValueError("point coordinates must be finite")
+        pt = _POINT(int(math.floor(fx)), int(math.floor(fy)))
         hwnd = _USER32.WindowFromPoint(pt)
         return int(hwnd) if hwnd else 0
 
@@ -113,9 +117,15 @@ class WindowOcclusionChecker:
         py: float,
         screen_arr=None,
     ) -> tuple[bool, int]:
+        """返回 (是否遮挡, 遮挡窗口根句柄)。
+
+        句柄为 0 或已失效时仍不误报；但目标句柄有效而坐标非有限或 USER32 核验异常时
+        fail-closed 返回 (True, 0)，避免把未完成的核验当成“未遮挡”放行点击。
+        """
+        if _USER32 is None:
+            return (False, 0)
+        target = 0
         try:
-            if _USER32 is None:
-                return (False, 0)
             target = int(target_hwnd or 0)
             hit_hwnd = self._window_from_point(px, py)
             top_root = 0
@@ -141,7 +151,15 @@ class WindowOcclusionChecker:
                 return (True, top_root)
             return (False, 0)
         except Exception:
-            return (False, 0)
+            if not target:
+                return (False, 0)
+            try:
+                if _USER32.IsWindow(target):
+                    return (True, 0)
+                return (False, 0)
+            except Exception:
+                # 连目标句柄活性都无法确认且 target 非零时同样保守按遮挡处理
+                return (True, 0)
 
 
 def build_occlusion_aware_text_table(

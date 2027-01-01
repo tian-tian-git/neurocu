@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 
@@ -90,6 +91,24 @@ def _resize_gray(g: np.ndarray, tw: int, th: int) -> np.ndarray:
     im = Image.fromarray(np.clip(g, 0, 255).astype(np.uint8), mode="L")
     out = im.resize((tw, th), Image.Resampling.BILINEAR)
     return np.asarray(out, dtype=np.float32)
+
+
+_MAX_STRUCTURAL_RESIDUAL = 0.20
+
+
+def _structural_residual_nrmse(patch_gray: np.ndarray, tmpl_gray: np.ndarray) -> float | None:
+    """零均值/单位方差归一化后的逐像素 NRMSE；退化零方差返回 None 跳过结构过滤。"""
+    p = np.asarray(patch_gray, dtype=np.float64)
+    t = np.asarray(tmpl_gray, dtype=np.float64)
+    if p.shape != t.shape or p.size == 0:
+        return None
+    p0 = p - float(p.mean())
+    t0 = t - float(t.mean())
+    ps = float(np.sqrt(np.mean(p0 * p0)))
+    ts = float(np.sqrt(np.mean(t0 * t0)))
+    if ps < 1e-6 or ts < 1e-6:
+        return None
+    return float(np.sqrt(np.mean((p0 / ps - t0 / ts) ** 2)))
 
 
 def _ncc_numpy(search_gray: np.ndarray, tmpl_gray: np.ndarray) -> np.ndarray:
@@ -205,20 +224,32 @@ class LocalTemplateRebinder:
             res.elapsed_ms = (time.perf_counter() - t0) * 1000.0
             return res
 
-        if prev_bbox is None or prev_bbox.w <= 0 or prev_bbox.h <= 0:
-            return finish(found=False, status="no_template", reason="prev_bbox 宽高为 0")
+        if prev_bbox is None:
+            return finish(found=False, status="no_template", reason="prev_bbox 为空")
         if template is None or getattr(template, "size", 0) == 0:
             return finish(found=False, status="no_template", reason="template 为空")
+        try:
+            bx, by, bw, bh = (
+                float(prev_bbox.x), float(prev_bbox.y),
+                float(prev_bbox.w), float(prev_bbox.h),
+            )
+        except (TypeError, ValueError, OverflowError):
+            return finish(found=False, status="lost", score=0.0, reason="prev_bbox 非数值")
+        if bw <= 0 or bh <= 0:
+            return finish(found=False, status="no_template", reason="prev_bbox 宽高为 0")
+        x2, y2 = bx + bw, by + bh
+        if not all(math.isfinite(v) for v in (bx, by, bw, bh, x2, y2)):
+            return finish(found=False, status="lost", score=0.0, reason="prev_bbox 含非有限坐标")
 
         th0, tw0 = template.shape[:2]
         if th0 < 2 or tw0 < 2:
             return finish(found=False, status="no_template", reason="模板尺寸过小（<2px）")
 
         H, W = current_arr.shape[:2]
-        wx0 = max(0, int(prev_bbox.x - self.search_pad_x))
-        wy0 = max(0, int(prev_bbox.y - self.search_pad_y))
-        wx1 = min(W, int(prev_bbox.x2 + self.search_pad_x))
-        wy1 = min(H, int(prev_bbox.y2 + self.search_pad_y))
+        wx0 = max(0, int(bx - self.search_pad_x))
+        wy0 = max(0, int(by - self.search_pad_y))
+        wx1 = min(W, int(x2 + self.search_pad_x))
+        wy1 = min(H, int(y2 + self.search_pad_y))
         if wx1 - wx0 < tw0 or wy1 - wy0 < th0:
             return finish(found=False, status="lost", score=0.0, reason="局部搜索窗小于模板尺寸")
 
@@ -226,12 +257,20 @@ class LocalTemplateRebinder:
         win_gray = _gray_f32(win_arr)
         tmpl_gray_base = _gray_f32(template)
 
-        scale_list = tuple(scales) if scales is not None else self.scales
+        raw_scales = tuple(scales) if scales is not None else tuple(self.scales)
         raw_cands: list[tuple[float, int, int, int, int]] = []  # (score, sx, sy, tw, th)
-        for s in scale_list:
-            s = float(s)
-            tw = max(2, int(round(tw0 * s)))
-            th = max(2, int(round(th0 * s)))
+        for raw_s in raw_scales:
+            try:
+                s = float(raw_s)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not math.isfinite(s) or s <= 0:
+                continue
+            fw, fh = tw0 * s, th0 * s
+            if not (math.isfinite(fw) and math.isfinite(fh)):
+                continue
+            tw = max(2, int(round(fw)))
+            th = max(2, int(round(fh)))
             if tw > win_gray.shape[1] or th > win_gray.shape[0]:
                 continue
             tg = tmpl_gray_base if s == 1.0 else _resize_gray(tmpl_gray_base, tw, th)
@@ -267,6 +306,38 @@ class LocalTemplateRebinder:
                     found=False, status="lost", score=0.0,
                     reason="候选均被 context_filter_fn 排除",
                 )
+
+        # 结构残差过滤：NCC 对共享底色/边框/布局的相似诱饵也会给出高分，
+        # 进一步要求归一化灰度结构残差 NRMSE <= 阈值，才允许参与唯一匹配/歧义判定。
+        rejected_by_residual = 0
+        residual_filtered: list[tuple[float, BBox]] = []
+        resized_cache: dict[tuple[int, int], np.ndarray] = {}
+        for sc, cb in candidates:
+            if cb.w == tw0 and cb.h == th0:
+                tg = tmpl_gray_base
+            else:
+                key = (cb.w, cb.h)
+                tg = resized_cache.get(key)
+                if tg is None:
+                    tg = _resize_gray(tmpl_gray_base, cb.w, cb.h)
+                    resized_cache[key] = tg
+            patch = _gray_f32(np.ascontiguousarray(current_arr[cb.y:cb.y2, cb.x:cb.x2]))
+            nrmse = _structural_residual_nrmse(patch, tg)
+            if nrmse is not None and nrmse > _MAX_STRUCTURAL_RESIDUAL:
+                rejected_by_residual += 1
+                continue
+            residual_filtered.append((sc, cb))
+        if not residual_filtered:
+            best_rejected = candidates[0][0]
+            return finish(
+                found=False, point=None, bbox=None, score=best_rejected, ambiguous=False,
+                candidate_boxes=[], status="lost",
+                reason=(
+                    f"候选结构残差 NRMSE 均超过阈值 {_MAX_STRUCTURAL_RESIDUAL:.2f}"
+                    f"（拒绝 {rejected_by_residual} 个 NCC 高分诱饵候选）"
+                ),
+            )
+        candidates = residual_filtered
 
         # 记录分数足够高的候选框集合（用于歧义与候选列表展示）
         strong = [(sc, cb) for sc, cb in candidates if sc >= self.match_thresh]

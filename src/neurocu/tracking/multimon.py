@@ -3,10 +3,21 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 
 from .geometry import Rect
 
 _MIN_DIM = 1e-9
+
+
+def _require_finite(value: float, name: str) -> float:
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a finite number") from exc
+    if not math.isfinite(num):
+        raise ValueError(f"{name} must be finite")
+    return num
 
 
 @dataclass
@@ -35,15 +46,23 @@ def _work_vertical_bounds(mon: Monitor) -> tuple[float, float]:
 
 def _area_bounds(mon: Monitor, use_work_area: bool) -> tuple[float, float, float, float]:
     """返回 (left, top, width, height)，非法尺寸抛出 ValueError。"""
-    if mon.width <= 0 or mon.height <= 0:
+    left = _require_finite(mon.left, "monitor left")
+    top = _require_finite(mon.top, "monitor top")
+    width = _require_finite(mon.width, "monitor width")
+    height = _require_finite(mon.height, "monitor height")
+    if width <= 0.0 or height <= 0.0:
         raise ValueError("monitor width and height must be positive")
     if not use_work_area:
-        return mon.left, mon.top, mon.width, mon.height
-    work_top, work_bottom = _work_vertical_bounds(mon)
+        return left, top, width, height
+    work_top = top if mon.work_top is None else _require_finite(mon.work_top, "monitor work_top")
+    work_bottom = (
+        _require_finite(top + height, "monitor work_bottom")
+        if mon.work_bottom is None else _require_finite(mon.work_bottom, "monitor work_bottom")
+    )
     work_height = work_bottom - work_top
-    if work_height <= 0:
+    if not math.isfinite(work_height) or work_height <= 0.0:
         raise ValueError("monitor work area height must be positive")
-    return mon.left, work_top, mon.width, work_height
+    return left, work_top, width, work_height
 
 
 def find_monitor_for_point(
@@ -85,6 +104,10 @@ def remap_rect_between_monitors(
     超出 0..1 的相对中心比例保持线性外推，不做夹断；映射后的宽高保证为正数。
     使用工作区时，工作区为 [left, left + width) × [work_top, work_bottom)。
     """
+    _require_finite(rect.x, "rect x")
+    _require_finite(rect.y, "rect y")
+    _require_finite(rect.w, "rect width")
+    _require_finite(rect.h, "rect height")
     src_left, src_top, src_width, src_height = _area_bounds(src_mon, use_work_area)
     dst_left, dst_top, dst_width, dst_height = _area_bounds(dst_mon, use_work_area)
 
@@ -114,25 +137,38 @@ def clamp_rect_to_work_area(rect: Rect, mon: Monitor) -> Rect:
     当窗口宽度或高度不小于工作区对应尺寸时，该轴对齐工作区左上角并保留原尺寸；
     输入负宽高会被规整为 0，返回结果不会出现负宽高。
     """
-    work_left = float(mon.left)
-    work_right = float(mon.left + mon.width)
-    work_top_value, work_bottom_value = _work_vertical_bounds(mon)
-    work_top = float(work_top_value)
-    work_bottom = float(work_bottom_value)
+    mon_left = _require_finite(mon.left, "monitor left")
+    mon_top = _require_finite(mon.top, "monitor top")
+    mon_width = _require_finite(mon.width, "monitor width")
+    mon_height = _require_finite(mon.height, "monitor height")
+    work_left = mon_left
+    work_right = mon_left + mon_width
+    work_top = mon_top if mon.work_top is None else _require_finite(mon.work_top, "monitor work_top")
+    if mon.work_bottom is None:
+        work_bottom = _require_finite(mon_top + mon_height, "monitor work_bottom")
+    else:
+        work_bottom = _require_finite(mon.work_bottom, "monitor work_bottom")
+    if not (
+        math.isfinite(work_left) and math.isfinite(work_right)
+        and math.isfinite(work_top) and math.isfinite(work_bottom)
+    ):
+        raise ValueError("monitor work area bounds must be finite")
 
     work_w = max(0.0, work_right - work_left)
     work_h = max(0.0, work_bottom - work_top)
-    w = max(0.0, float(rect.w))
-    h = max(0.0, float(rect.h))
+    w = max(0.0, _require_finite(rect.w, "rect width"))
+    h = max(0.0, _require_finite(rect.h, "rect height"))
+    rx = _require_finite(rect.x, "rect x")
+    ry = _require_finite(rect.y, "rect y")
 
     if w >= work_w:
         x = work_left
     else:
-        x = min(max(float(rect.x), work_left), work_right - w)
+        x = min(max(rx, work_left), work_right - w)
 
     if h >= work_h:
         y = work_top
     else:
-        y = min(max(float(rect.y), work_top), work_bottom - h)
+        y = min(max(ry, work_top), work_bottom - h)
 
     return Rect(x, y, w, h)

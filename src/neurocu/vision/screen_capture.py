@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import io
+import math
 import sys
 from ctypes import wintypes
 
@@ -252,19 +253,32 @@ def _blit_from_screen(src_x: int, src_y: int, w: int, h: int, dc_x: int = 0, dc_
 
 
 def crop_rgb(arr: np.ndarray, box: BBox) -> np.ndarray:
-    """从 RGB 图中裁剪 BBox 区域（数组内越界部分自动截断）。"""
+    """从 RGB 图中裁剪 BBox 区域（数组内越界部分自动截断；非有限 BBox 返回空裁剪）。"""
     h, w = arr.shape[:2]
-    x0 = max(0, min(int(box.x), w))
-    y0 = max(0, min(int(box.y), h))
-    x1 = max(x0, min(int(box.x2), w))
-    y1 = max(y0, min(int(box.y2), h))
+    try:
+        bx, by, bw, bh = float(box.x), float(box.y), float(box.w), float(box.h)
+        x2, y2 = bx + bw, by + bh
+    except (TypeError, ValueError, OverflowError, AttributeError):
+        return np.ascontiguousarray(arr[0:0, 0:0])
+    if not all(math.isfinite(v) for v in (bx, by, bw, bh, x2, y2)):
+        return np.ascontiguousarray(arr[0:0, 0:0])
+    x0 = max(0, min(int(bx), w))
+    y0 = max(0, min(int(by), h))
+    x1 = max(x0, min(int(x2), w))
+    y1 = max(y0, min(int(y2), h))
     return np.ascontiguousarray(arr[y0:y1, x0:x1])
 
 
 def to_png_bytes(arr_or_pil, fmt: str = "PNG", quality: int = 85, max_side: int | None = None) -> tuple[bytes, int, int]:
-    """编码 ndarray/PIL 为 PNG/JPEG bytes，返回 (bytes, width, height)。"""
+    """编码 ndarray/PIL 为 PNG/JPEG bytes，返回 (bytes, width, height)。
+
+    零宽/零高图像无法构成合法 PNG/JPEG，编码为 1x1 空白占位图并返回其真实尺寸 (1, 1)。
+    """
     im = arr_or_pil if isinstance(arr_or_pil, Image.Image) else Image.fromarray(np.asarray(arr_or_pil))
     w, h = im.size
+    if w <= 0 or h <= 0:
+        im = Image.new("RGB", (1, 1), (0, 0, 0))
+        w, h = im.size
     if max_side is not None and max_side > 0 and max(w, h) > max_side:
         ratio = float(max_side) / float(max(w, h))
         nw, nh = max(1, int(round(w * ratio))), max(1, int(round(h * ratio)))

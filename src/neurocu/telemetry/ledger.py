@@ -47,13 +47,35 @@ class TimeLedger:
     def _validate_duration(key: str, value: Any) -> float:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(f"duration {key} must be a finite non-negative number")
-        num = float(value)
+        try:
+            num = float(value)
+        except (OverflowError, ValueError) as exc:
+            raise ValueError(f"duration {key} must be finite and non-negative") from exc
         if not math.isfinite(num) or num < 0:
             raise ValueError(f"duration {key} must be finite and non-negative")
         return num
 
+    @staticmethod
+    def _finite_sum(values, label: str) -> float:
+        try:
+            total = float(sum(values))
+        except OverflowError as exc:
+            raise ValueError(f"{label} overflowed to a non-finite value") from exc
+        if not math.isfinite(total) or total < 0.0:
+            raise ValueError(f"{label} must be finite and non-negative")
+        return total
+
+    @classmethod
+    def _finite_mean(cls, ordered: list[float], label: str) -> float:
+        """非负有限样本均值：按最大值归一化求和，避免中间 sum 溢出（均值不超过 max）。"""
+        peak = ordered[-1]
+        if peak == 0.0:
+            return 0.0
+        ratio = min(1.0, sum(v / peak for v in ordered) / len(ordered))
+        return cls._finite_sum([peak * ratio], f"{label}")
+
     def record_step(self, step_index: int, durations_ms: dict[str, float]) -> None:
-        """记录一步耗时；负数、NaN、Inf 与非法键名一律抛 ValueError。"""
+        """记录一步耗时；负数、NaN、Inf、求和溢出与非法键名一律抛 ValueError（失败不写入账本）。"""
         if not isinstance(durations_ms, dict):
             raise ValueError("durations_ms must be a dict")
         clean: dict[str, float] = {}
@@ -70,11 +92,13 @@ class TimeLedger:
                 raise ValueError(f"invalid duration key (must end with '_ms'): {key}")
 
         if "total_ms" not in clean:
-            clean["total_ms"] = float(sum(clean.get(k, 0.0) for k in TOTAL_FORMULA_KEYS))
+            clean["total_ms"] = self._finite_sum(
+                (clean.get(k, 0.0) for k in TOTAL_FORMULA_KEYS), "total_ms"
+            )
         self.steps.append(clean)
 
     def summary(self) -> dict:
-        """返回 steps / total_wall_ms / stages（不含 total_ms 汇总项）。"""
+        """返回 steps / total_wall_ms / stages（不含 total_ms 汇总项）；汇总溢出抛 ValueError。"""
         if not self.steps:
             return {"steps": 0, "total_wall_ms": 0.0, "stages": {}}
 
@@ -88,15 +112,18 @@ class TimeLedger:
         stages: dict[str, dict[str, float]] = {}
         for name, values in stage_values.items():
             ordered = sorted(values)
+            mean_ms = self._finite_mean(ordered, f"{name}.mean_ms")
             stages[name] = {
-                "mean_ms": float(sum(ordered) / len(ordered)),
+                "mean_ms": float(mean_ms),
                 "p50_ms": _nearest_rank(ordered, 0.50),
                 "p95_ms": _nearest_rank(ordered, 0.95),
                 "max_ms": float(ordered[-1]),
             }
         return {
             "steps": len(self.steps),
-            "total_wall_ms": float(sum(step["total_ms"] for step in self.steps)),
+            "total_wall_ms": self._finite_sum(
+                (step["total_ms"] for step in self.steps), "total_wall_ms"
+            ),
             "stages": stages,
         }
 

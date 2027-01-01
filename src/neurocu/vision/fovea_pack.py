@@ -68,6 +68,15 @@ def _bbox_vals(b) -> tuple[float, float, float, float]:
     return x1, y1, abs(x2 - x1), abs(y2 - y1)
 
 
+def _origin_to_xy(origin) -> tuple[int, int]:
+    """从 BBox 或 (x, y) 取得屏幕物理原点；None 回退 (0, 0)。"""
+    if origin is None:
+        return 0, 0
+    if hasattr(origin, "x") and hasattr(origin, "y"):
+        return int(origin.x), int(origin.y)
+    return int(origin[0]), int(origin[1])
+
+
 def _meta_origin_scales(crop_meta: dict) -> tuple[float, float, float, float]:
     if "origin_xy" in crop_meta and crop_meta["origin_xy"] is not None:
         ox, oy = float(crop_meta["origin_xy"][0]), float(crop_meta["origin_xy"][1])
@@ -166,18 +175,23 @@ class FovealPacker:
         elements: list[UIElement],
         focus_rois: list[BBox] | None,
         max_crops: int,
+        screen_origin: tuple[int, int] = (0, 0),
     ) -> list[BBox]:
         h, w = screen_arr.shape[:2]
+        origin_x, origin_y = int(screen_origin[0]), int(screen_origin[1])
         candidates: list[BBox] = []
         if focus_rois:
-            candidates = list(focus_rois)
+            candidates = [
+                BBox(int(round(b.x)) - origin_x, int(round(b.y)) - origin_y, int(round(b.w)), int(round(b.h)))
+                for b in focus_rois
+            ]
         else:
             for el in rank_ui_candidates(elements, max_k=25):
                 if _ct_base(el.control_type) not in _INTERACTIVE_NAMES and el.name == "":
                     continue
                 cw = max(240, min(780, int(el.bbox.w * 3)))
                 ch = max(160, min(780, int(el.bbox.h * 5)))
-                cx, cy = int(round(el.bbox.cx)), int(round(el.bbox.cy))
+                cx, cy = int(round(el.bbox.cx)) - origin_x, int(round(el.bbox.cy)) - origin_y
                 candidates.append(BBox(cx - cw // 2, cy - ch // 2, cw, ch))
 
         picked: list[BBox] = []
@@ -218,6 +232,7 @@ class FovealPacker:
         focus_rois: list[BBox] | None = None,
         frame_seq: int = 1,
         max_crops: int = 3,
+        screen_origin: tuple[int, int] = (0, 0),
     ) -> ScreenPacket:
         if screen_arr is None:
             return build_text_only_packet(
@@ -226,6 +241,26 @@ class FovealPacker:
                 foreground_hwnd=foreground_hwnd,
             )
         h, w = screen_arr.shape[:2]
+        if w <= 0 or h <= 0:
+            # 零面积画面无可缩放像素，返回纯文本降级包（保留真实 0 宽/高与调用方上下文），不触发除零
+            cpos = (int(cursor_pos[0]), int(cursor_pos[1])) if cursor_pos is not None else (0, 0)
+            ranked = rank_ui_candidates(elements, max_k=40)
+            table = format_elements_table(ranked, max_rows=40)
+            return ScreenPacket(
+                width=int(w),
+                height=int(h),
+                frame_seq=int(frame_seq),
+                timestamp_ms=time.time() * 1000.0,
+                ui_elements=ranked,
+                foreground_hwnd=int(foreground_hwnd or 0),
+                foreground_title=foreground_title or "",
+                cursor_pos=cpos,
+                png_bytes=None,
+                foveal_crops=[],
+                atlas_map_text=table,
+                signals={"overview_size": [0, 0], "overview_scale": [0.0, 0.0], "fovea_count": 0, "empty_screen": True},
+                vision_nonce=hashlib.sha256(table.encode("utf-8")).hexdigest()[:16],
+            )
         overview_bytes, tw, th = self._make_overview(screen_arr)
 
         hwnd = int(foreground_hwnd or 0)
@@ -239,7 +274,8 @@ class FovealPacker:
         cpos = get_cursor_pos() if cursor_pos is None else cursor_pos
         cpos = (int(cpos[0]), int(cpos[1]))
 
-        rois = self._pick_rois(screen_arr, elements, focus_rois, max_crops)
+        ox, oy = _origin_to_xy(screen_origin)
+        rois = self._pick_rois(screen_arr, elements, focus_rois, max_crops, screen_origin=(ox, oy))
         crops_meta: list[dict] = []
         base_im = Image.open(io.BytesIO(overview_bytes)).convert("RGB")
         d = ImageDraw.Draw(base_im)
@@ -260,14 +296,15 @@ class FovealPacker:
                 ow_c, oh_c = cw, ch
                 sx = sy = 1.0
             cbytes, _, _ = to_png_bytes(im_c, fmt="PNG")
+            physical_box = BBox(int(cb.x) + ox, int(cb.y) + oy, int(cb.w), int(cb.h))
             meta = {
                 "name": f"fovea_{i+1}",
-                "bbox": cb,
+                "bbox": physical_box,
                 "png_bytes": cbytes,
                 "scale": float(s),
                 "scale_x": float(sx),
                 "scale_y": float(sy),
-                "origin_xy": [int(cb.x), int(cb.y)],
+                "origin_xy": [int(physical_box.x), int(physical_box.y)],
                 "width": int(ow_c),
                 "height": int(oh_c),
             }

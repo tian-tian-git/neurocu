@@ -5,7 +5,8 @@
   抛 FileExistsError 防止误覆盖历史录制证据；
 - 每条事件写入后立即 flush()；事件类型白名单 + seq 从 1 单调递增；
 - session_end 写入即封口，后续 record_event 抛 RuntimeError；
-- 脱敏：密钥类键名递归替换为 "<REDACTED>"；critical 的 type_text 文本替换为
+- 脱敏：密钥类键名（匹配前做 NFKC 规范化并剔除 Cf 格式字符，保留原键名）递归替换为
+  "<REDACTED>"；critical 的 type_text 文本替换为
   "<REDACTED_CRITICAL_TEXT>" 并在 data 保留 text_length 供审计；
   任意 bytes 值替换为 {"_binary_sha256": "sha256:<16hex>", "bytes": len}，
   保证 JSON 永远可序列化。
@@ -16,6 +17,7 @@ import hashlib
 import json
 import os
 import time
+import unicodedata
 import uuid
 from typing import Any, Optional
 
@@ -96,6 +98,12 @@ class SessionRecorder:
             "bytes": len(raw),
         }
 
+    @staticmethod
+    def _secret_match_key(key: str) -> str:
+        """键名归一化仅用于敏感词匹配：NFKC 兼容分解后剔除全部 Cf 格式字符再小写。"""
+        normalized = unicodedata.normalize("NFKC", key)
+        return "".join(ch for ch in normalized if unicodedata.category(ch) != "Cf").lower()
+
     def _sanitize(self, value: Any, key_name: str = "") -> Any:
         if isinstance(value, (bytes, bytearray, memoryview)):
             return self._binary_marker(bytes(value))
@@ -103,7 +111,9 @@ class SessionRecorder:
             out: dict[str, Any] = {}
             for k, v in value.items():
                 k_str = str(k)
-                if self.redact_secrets and any(tok in k_str.lower() for tok in SECRET_KEY_TOKENS):
+                match_key = self._secret_match_key(k_str)
+                if self.redact_secrets and any(tok in match_key for tok in SECRET_KEY_TOKENS):
+                    # 输出仍保留原始键名，仅替换敏感值，避免破坏下游字段结构
                     out[k_str] = REDACTED
                 else:
                     out[k_str] = self._sanitize(v, k_str)
@@ -112,21 +122,33 @@ class SessionRecorder:
             return [self._sanitize(v, key_name) for v in value]
         return value
 
+    @staticmethod
+    def _redact_critical_actions(node: Any, counters: list[int]) -> None:
+        if isinstance(node, dict):
+            action_type = (
+                node.get("action_type")
+                or node.get("action")
+                or node.get("type")
+            )
+            risk = str(node.get("risk") or "normal").strip().lower()
+            if risk == "critical" and str(action_type or "").strip().lower() == "type_text":
+                raw_text = str(node.get("text") or "")
+                counters[0] += 1
+                counters[1] += len(raw_text)
+                node["text"] = REDACTED_CRITICAL_TEXT
+            for value in list(node.values()):
+                SessionRecorder._redact_critical_actions(value, counters)
+        elif isinstance(node, (list, tuple)):
+            for item in node:
+                SessionRecorder._redact_critical_actions(item, counters)
+
     def _redact_payload(self, payload: dict, event_type: str) -> dict:
         data = self._sanitize(payload)
         if self.redact_secrets and event_type in ("action_executed", "action_proposed"):
-            action = data.get("action")
-            if isinstance(action, dict):
-                action_type = (
-                    action.get("action_type")
-                    or action.get("action")
-                    or action.get("type")
-                )
-                risk = str(action.get("risk") or "normal").strip().lower()
-                if risk == "critical" and str(action_type or "").strip().lower() == "type_text":
-                    raw_text = str(action.get("text") or "")
-                    data["text_length"] = len(raw_text)
-                    action["text"] = REDACTED_CRITICAL_TEXT
+            counters = [0, 0]  # [命中动作数, 明文总长度]
+            self._redact_critical_actions(data, counters)
+            if counters[0] > 0:
+                data["text_length"] = counters[1]
         return data
 
     def record_event(

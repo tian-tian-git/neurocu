@@ -4,6 +4,14 @@ All notable changes to NeuroCU are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/). All test counts below are real local runs (`pytest tests -p no:cacheprovider`), with zero deleted assertions.
 
+## [0.9.4] - 2027-01-01 — MM3 对抗红队安全加固（2254 tests）
+
+### Security（16 个补丁修复 39/41 对抗 POC，P0/P1 攻破清零）
+- **P0/P1 修复（8 补丁）**：`vision/template_rebind.py` 结构残差 NRMSE 抗诱饵劫持；`vision/fovea_pack.py` 与 `runtime.py` 保留 `screen_origin` 修正副屏负坐标 1920px 偏移；`tracking/tracker.py`、`tracking/multimon.py` 非有限数值守卫；`telemetry/compressor.py` 快照顺序与严格通过判定；`telemetry/recorder.py` 全结构递归敏感字段脱敏；`telemetry/replay.py` 递归深度与序列类型防护。
+- **P2 加固（覆盖 8 个文件）**：`recorder.py` 键名 NFKC + `Cf` 不可见字符剥离防零宽脱敏绕过；`ledger.py` 浮点溢出 `ValueError` 原子校验与归一化均值；`fusion.py` 遮挡非有限坐标 fail-closed；`fovea_pack.py` 0×0 图像纯文本降级；`template_rebind.py` 尺度有限性过滤；`screen_capture.py` 非有限裁剪与空图安全编码；`compressor.py`、`replay.py` 畸形结构与非法时间戳容错。
+- **剩余 2 个未硬修 P2 诚实说明**：`v08`（crop 非有限坐标）与 `v12`（atlas 非有限输入）按模块既有契约应与 `from_norm1000` 对齐抛 `ValueError`，但当前两 POC 攻击段未捕获异常（裸调用），直接抛错会产生 `ERROR_IN_POC`；为避免为了凑有限兜底坐标而静默偏移点击落点，本轮不伪造坐标兜底，保留原实现并在报告中如实标注，待后续红队协议明确允许捕获 `ValueError` 后按契约加有限性校验。
+- **测试**：新增 `tests/test_mm3_p2_regression.py`（37 个用例全过）；主树全量实测 **`2254 passed in 64.97s (0:01:04)`**（0 failed）；41 个独立 POC 全部实跑通过（P0/P1 攻破均为 0、脚本错误为 0）。
+
 ## [0.9.3] - 2027-01-01 — R4.4 工作记忆与情景经验检索（2217 tests）
 
 ### Added

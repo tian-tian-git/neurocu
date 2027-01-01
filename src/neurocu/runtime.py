@@ -128,7 +128,16 @@ class NeuroCU:
                 except Exception:
                     self.capture = None
             if self.capture is not None and hasattr(self.capture, "capture_screen"):
-                arr, _origin = self.capture.capture_screen()
+                arr, origin = self.capture.capture_screen()
+                origin_xy = (0, 0)
+                if origin is not None:
+                    try:
+                        if hasattr(origin, "x") and hasattr(origin, "y"):
+                            origin_xy = (int(origin.x), int(origin.y))
+                        else:
+                            origin_xy = (int(origin[0]), int(origin[1]))
+                    except (TypeError, ValueError, IndexError):
+                        origin_xy = (0, 0)
                 pkt = self.fovea_packer.build_packet(
                     elements=elements,
                     screen_arr=arr,
@@ -136,6 +145,7 @@ class NeuroCU:
                     foreground_title=fg_title,
                     cursor_pos=cursor_pos,
                     frame_seq=self.world_model.update_count + 1,
+                    screen_origin=origin_xy,
                 )
             else:
                 pkt = build_text_only_packet(

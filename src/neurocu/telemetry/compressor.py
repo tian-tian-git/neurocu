@@ -50,25 +50,44 @@ class TrajectoryToSkillCompressor:
         self.min_evidence_level = int(min_evidence_level)
 
     @staticmethod
-    def _snapshot_before(events: list[dict], seq: int) -> Optional[list[str]]:
+    def _ordered_event_pairs(events: list[dict]) -> list[tuple[int, dict]]:
+        """按数值 seq（非数值排末尾）与原索引稳定排序，避免混型 seq 比较抛 TypeError。"""
+        def sort_key(pair: tuple[int, dict]) -> tuple:
+            raw = pair[1].get("seq")
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw != raw:
+                rank: float | int = float("inf")
+            else:
+                rank = raw
+            return (rank, pair[0])
+
+        return sorted(
+            ((i, e) for i, e in enumerate(events) if isinstance(e, dict)),
+            key=sort_key,
+        )
+
+    @classmethod
+    def _snapshot_before(cls, events: list[dict], seq: int) -> Optional[list[str]]:
         """取当前动作之前最近一次 packet_observed 的 UI 名称快照，用于唯一性判定。"""
         names: Optional[list[str]] = None
-        for event in events:
-            if event.get("seq", 0) >= seq:
-                break
+        for _, event in cls._ordered_event_pairs(events):
+            ev_seq = event.get("seq")
+            if isinstance(ev_seq, (int, float)) and not isinstance(ev_seq, bool):
+                if not ev_seq < seq:
+                    break
+            elif event.get("type") == "packet_observed":
+                continue
             if event.get("type") == "packet_observed":
                 data = event.get("data") or {}
                 if isinstance(data, dict) and "ui_elements" in data:
                     names = _element_names(data)
         return names
 
-    @staticmethod
-    def _pair_events(events: list[dict]) -> list[dict]:
-        ordered = sorted(enumerate(events), key=lambda pair: (pair[1].get("seq", pair[0]), pair[0]))
-        ordered_events = [e for _, e in ordered]
+    @classmethod
+    def _pair_events(cls, events: list[dict]) -> list[dict]:
+        ordered_pairs = cls._ordered_event_pairs(events)
         records: list[dict] = []
         pending: Optional[dict] = None
-        for event in ordered_events:
+        for _, event in ordered_pairs:
             etype = event.get("type")
             data = event.get("data") or {}
             if not isinstance(data, dict):
@@ -77,7 +96,8 @@ class TrajectoryToSkillCompressor:
                 pending = event
             elif etype == "action_executed" and pending is not None:
                 proposed_data = pending.get("data") or {}
-                action = dict(proposed_data.get("action") or {}) if isinstance(proposed_data, dict) else {}
+                raw_action = proposed_data.get("action") if isinstance(proposed_data, dict) else None
+                action = dict(raw_action) if isinstance(raw_action, dict) else {}
                 if isinstance(data.get("action"), dict):
                     action.update(data["action"])
                 target_element = (
@@ -103,7 +123,8 @@ class TrajectoryToSkillCompressor:
         snapshot_names: Optional[list[str]],
     ) -> tuple[bool, dict]:
         """返回 (是否升级为语义引用, 需写回 action 的字段 dict)。"""
-        meta = dict(action.get("meta") or {})
+        raw_meta = action.get("meta")
+        meta = dict(raw_meta) if isinstance(raw_meta, dict) else {}
         if isinstance(element, dict):
             aid = str(element.get("aid") or element.get("automation_id") or "").strip()
             if aid and len(aid) <= 80 and not _is_random_numeric_aid(aid):
@@ -122,13 +143,17 @@ class TrajectoryToSkillCompressor:
         target = action.get("target")
         x, y = action.get("x"), action.get("y")
         if x is not None and y is not None:
-            target = TargetRef.by_point(float(x), float(y)).to_dict()
+            try:
+                target = TargetRef.by_point(float(x), float(y)).to_dict()
+            except (TypeError, ValueError, OverflowError):
+                pass
         meta["low_confidence_ref"] = True
         return False, {"target": target, "meta": meta}
 
     def compress_events(self, events: list[dict]) -> dict:
-        """提炼技能步骤，返回含 steps / 计数统计的 dict。"""
-        records = self._pair_events(list(events or []))
+        """提炼技能步骤，返回含 steps / 计数统计的 dict；畸形事件安全降级/丢弃而不抛底层异常。"""
+        safe_events = [e for e in (events if isinstance(events, (list, tuple)) else []) if isinstance(e, dict)]
+        records = self._pair_events(safe_events)
         steps: list[dict] = []
         dropped = 0
         semantic_ref_count = 0
@@ -137,19 +162,26 @@ class TrajectoryToSkillCompressor:
         for record in records:
             verification = record["verification"]
             vdata = (verification.get("data") or {}) if verification else {}
+            if not isinstance(vdata, dict):
+                vdata = {}
             rdata = record["executed_data"].get("result") or {}
+            if not isinstance(rdata, dict):
+                rdata = {}
             passed = vdata.get("passed")
             if verification is not None:
                 ev = vdata.get("evidence_level", rdata.get("evidence_level", 0))
                 try:
                     evidence_level = int(ev)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     evidence_level = 0
             else:
                 # 无 verification 但 result.ok=True 也只按 L2 计，默认不够格
                 evidence_level = 2
 
-            if evidence_level < self.min_evidence_level or passed is False:
+            if verification is not None and passed is not True:
+                dropped += 1
+                continue
+            if evidence_level < self.min_evidence_level:
                 dropped += 1
                 continue
 
@@ -161,11 +193,19 @@ class TrajectoryToSkillCompressor:
                 continue
             action["action_type"] = action_type
 
-            seq = int(record["seq"] or 0)
-            snapshot = self._snapshot_before(events, seq)
+            raw_seq = record.get("seq")
+            seq = (
+                int(raw_seq)
+                if isinstance(raw_seq, (int, float))
+                and not isinstance(raw_seq, bool)
+                and float("-inf") < raw_seq < float("inf")
+                else 0
+            )
+            snapshot = self._snapshot_before(safe_events, seq)
             upgraded, updates = self._upgrade_target(action, record["target_element"], snapshot)
             action.update(updates)
-            meta = dict(action.get("meta") or {})
+            raw_meta = action.get("meta")
+            meta = dict(raw_meta) if isinstance(raw_meta, dict) else {}
             if upgraded:
                 meta["semantic_ref"] = True
                 semantic_ref_count += 1
@@ -182,7 +222,7 @@ class TrajectoryToSkillCompressor:
 
             try:
                 motor_action = MotorAction.from_dict(action)
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError, OverflowError):
                 dropped += 1
                 if upgraded:
                     semantic_ref_count -= 1

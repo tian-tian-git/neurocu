@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import math
 
 from .geometry import Rect
 from .hungarian import linear_sum_assignment_pure
@@ -18,6 +19,13 @@ def associate_tracks(
     返回 (matched_pairs, unmatched_pred_indices, unmatched_det_indices)；
     匹配对按 (pred_idx, det_idx) 升序，未匹配索引各自升序。
     """
+    try:
+        cost_thresh = float(cost_thresh)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("cost_thresh must be a finite number") from exc
+    if not math.isfinite(cost_thresh):
+        raise ValueError("cost_thresh must be finite")
+
     n_pred = len(predicted_boxes)
     n_det = len(detected_boxes)
     if n_pred == 0:
@@ -72,13 +80,18 @@ class AlphaBetaFilter:
     def update(self, zx: float, zy: float) -> tuple[float, float]:
         """用观测位置 (zx, zy) 更新位置与速度，返回滤波后的位置。"""
         dt = float(self.dt)
-        if dt <= 0.0:
+        if not math.isfinite(dt) or dt <= 0.0:
             raise ValueError("dt must be positive")
+
+        zx = float(zx)
+        zy = float(zy)
+        if not (math.isfinite(zx) and math.isfinite(zy)):
+            raise ValueError("observation must be finite")
 
         pred_x = self.x + self.vx * dt
         pred_y = self.y + self.vy * dt
-        residual_x = float(zx) - pred_x
-        residual_y = float(zy) - pred_y
+        residual_x = zx - pred_x
+        residual_y = zy - pred_y
 
         self.x = pred_x + self.alpha * residual_x
         self.y = pred_y + self.alpha * residual_y
