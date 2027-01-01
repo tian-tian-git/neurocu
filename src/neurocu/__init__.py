@@ -5,7 +5,7 @@ from .contracts import (
     Point, ScreenPacket, TargetRef, UIElement, from_norm1000, norm1000,
 )
 
-__version__ = "0.9.2"
+__version__ = "0.9.3"
 __all__ = [
     "ActionType", "BBox", "EvidenceLevel", "MotorAction", "MotorResult",
     "Point", "ScreenPacket", "TargetRef", "UIElement", "from_norm1000", "norm1000",

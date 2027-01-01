@@ -4,6 +4,12 @@ All notable changes to NeuroCU are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/). All test counts below are real local runs (`pytest tests -p no:cacheprovider`), with zero deleted assertions.
 
+## [0.9.3] - 2027-01-01 — R4.4 工作记忆与情景经验检索（2217 tests）
+
+### Added
+- 新增子包 `neurocu.working_memory`（`types.py`、`store.py`、`retrieval.py`）：7±2 容量工作记忆与子目标栈、pinned 保护与淘汰事件、meta 敏感键入库即脱敏、`EpisodicMemory` 确定性 IDF/相似度/成败调制检索与反馈学习、`build_context_packet` 防 token 爆炸上下文包、原子 `snapshot`/`restore` 与 `RLock` 并发安全。
+- 新增 57 个专项测试（`tests/working_memory/test_working_memory.py`）并纳入自包含导入测试清单；主树全量实测 **`2217 passed in 60.84s (0:01:00)`**（0 failed）。
+
 ## [0.9.2] - 2027-01-01 — R4.3 前额叶停滞监控与周期质检点（2156 tests）
 
 ### Added
