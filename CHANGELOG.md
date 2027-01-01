@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.9.6] - 2027-01-01
+
+### Added
+- **R4.5 `cognitive_loop`（仿生人脑闭环编排器）**：新增 `src/neurocu/cognitive_loop/`（`CognitiveOrchestrator`、`CognitiveConfig`、`ProposedAction`、`StepTrace`、`EpisodeResult`、`RuleBasedSimPlanner`），将前额叶工作记忆（`WorkingMemory`）、情景记忆（`EpisodicMemory`）、停滞监督（`StagnationGuard`）与多道安全门控串成「感知→联想→规划→先审后行抑制→执行→预测编码验证与反馈学习」闭环；安全门拦截动作严格 0 执行，审批默认 fail-closed，`StagnationGuard.observe` 每执行步仅调用一次不重复计数；硬步数预算、`halt_for_review` 熔断、`RLock` 线程安全与全链路脱敏。
+- **标准 `examples/` 示例套件与离线可视化回放器**：新增 5 个可直接运行的示例脚本（`01`–`05`，覆盖快速上手、中央凹扫视、工作记忆联想、安全与停滞、技能与自愈）及 `build_showcase_html.py` 与生成好的单文件零外链回放页 `examples/showcase.html`。
+- `pyproject.toml` 包数据纳入 `py.typed` 类型标记；`test_self_contained_imports.py` 纳入 `cognitive_loop` 各模块与公共符号来源校验。
+- 新增 `tests/test_cognitive_loop.py`（59 项）与 `tests/test_examples.py`（41 项）测试。
+
+### Verification
+- 主树全量测试与发布包全量测试双双 **2360 passed**（0 failed），隐私与目录洁净度扫描 0 命中。
 All notable changes to NeuroCU are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/). All test counts below are real local runs (`pytest tests -p no:cacheprovider`), with zero deleted assertions.
