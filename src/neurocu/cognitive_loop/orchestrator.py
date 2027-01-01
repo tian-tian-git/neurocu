@@ -51,7 +51,7 @@ from .types import (
     proposal_summary,
 )
 
-__all__ = ["CognitiveOrchestrator"]
+__all__ = ["CognitiveOrchestrator", "CognitiveDryRunExecutor"]
 
 Executor = Callable[[ProposedAction], tuple[bool, Optional[str], Optional[str]]]
 Planner = Callable[[dict], Optional[ProposedAction]]
@@ -68,6 +68,27 @@ _MAX_NOTE = 200
 
 def _state_fp(digest: str) -> str:
     return hashlib.sha256(digest.encode("utf-8")).hexdigest()[:16]
+
+
+class CognitiveDryRunExecutor:
+    """内置安全离线 DryRun 执行器：纯内存模拟执行，零真实窗口/键鼠。
+
+    协议与 ``Executor = Callable[[ProposedAction], tuple[bool, Optional[str], Optional[str]]]``
+    完全一致；每次调用记录到 ``self.calls``，返回 ``(True, 新状态摘要, dry_run 说明)``。
+    状态摘要随调用次数确定性推进，便于编排器完成预测编码验证与闭环判定。
+    """
+
+    def __init__(self) -> None:
+        self.allow_real_input: bool = False
+        self.real_input_sent: bool = False
+        self.calls: list[ProposedAction] = []
+
+    def __call__(self, action: ProposedAction) -> tuple[bool, Optional[str], Optional[str]]:
+        self.calls.append(action)
+        step_no = len(self.calls)
+        digest = f"dry_state_{step_no}_{proposal_digest(action)[:12]}"
+        at = normalize_action_type(action.action_type)
+        return True, digest, f"dry_run: simulated {at}@{action.target_key} (no OS input)"
 
 
 class CognitiveOrchestrator:
@@ -121,6 +142,40 @@ class CognitiveOrchestrator:
         )
         self._lock = threading.RLock()
         self._reset_episode_state()
+
+    @classmethod
+    def create_default(
+        cls,
+        *,
+        config: Optional[CognitiveConfig] = None,
+        executor: Optional[Executor] = None,
+        working_memory: Optional[WorkingMemory] = None,
+        episodic: Optional[EpisodicMemory] = None,
+        stagnation: Optional[StagnationGuard] = None,
+        approval_checker: Optional[ApprovalChecker] = None,
+        stagnation_observe_fn: Optional[ObserveFn] = None,
+        state_reader: Optional[Callable[[], str]] = None,
+    ) -> "CognitiveOrchestrator":
+        """一键构造安全离线编排器：所有协作者可选覆盖，默认零真实键鼠。
+
+        未传入的依赖使用与主树单测一致的默认实例（``CognitiveConfig()``、
+        ``WorkingMemory()``、``EpisodicMemory()``、``StagnationGuard()``）；
+        ``executor`` 为 None 时使用内置 ``CognitiveDryRunExecutor``（纯内存模拟）。
+
+        用法示例：
+            orch = CognitiveOrchestrator.create_default()
+            res = orch.run_episode("模拟保存", lambda ctx: ProposedAction("click", "保存"))
+        """
+        return cls(
+            working_memory=working_memory if working_memory is not None else WorkingMemory(),
+            episodic=episodic if episodic is not None else EpisodicMemory(),
+            stagnation=stagnation if stagnation is not None else StagnationGuard(),
+            config=config if config is not None else CognitiveConfig(),
+            executor=executor if executor is not None else CognitiveDryRunExecutor(),
+            approval_checker=approval_checker,
+            stagnation_observe_fn=stagnation_observe_fn,
+            state_reader=state_reader,
+        )
 
     # ------------------------------------------------------------------
     def _reset_episode_state(self) -> None:

@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from neurocu.contracts import ActionType, MotorAction, ScreenPacket, TargetRef
+from neurocu.contracts import ActionType, BBox, MotorAction, ScreenPacket, TargetRef, UIElement
 from neurocu.drivers import DryRunDriver
 from neurocu.runtime import NeuroCU
 
@@ -133,14 +133,64 @@ def make_local_demo_planner(max_local_clicks: int = 1):
     return local_demo_planner
 
 
-def run_dry_demo(task: str) -> dict[str, Any]:
+def build_demo_save_fixture_elements() -> list[UIElement]:
+    """构造内置「保存」离线演示控件快照（真实 UIElement 结构，零前台扫描）。"""
+    parent = ("演示记事本", "另存为")
+    return [
+        UIElement(
+            index=1, name="保存(S)", control_type="Button", bbox=BBox(360, 420, 96, 32),
+            automation_id="SaveButton", class_name="Button", hwnd=10001,
+            runtime_id=(10001, 1), parent_chain=parent, patterns=("Invoke",),
+        ),
+        UIElement(
+            index=2, name="取消", control_type="Button", bbox=BBox(468, 420, 96, 32),
+            automation_id="CancelButton", class_name="Button", hwnd=10001,
+            runtime_id=(10001, 2), parent_chain=parent, patterns=("Invoke",),
+        ),
+        UIElement(
+            index=3, name="文件名(N):", control_type="Edit", bbox=BBox(120, 424, 220, 26),
+            automation_id="FileNameEdit", class_name="Edit", hwnd=10001,
+            runtime_id=(10001, 3), parent_chain=parent, patterns=("Value",),
+        ),
+        UIElement(
+            index=4, name="另存为", control_type="Text", bbox=BBox(20, 14, 80, 22),
+            automation_id="DialogTitleText", class_name="Text", hwnd=10001,
+            runtime_id=(10001, 4), parent_chain=("演示记事本",), z_order=-1,
+        ),
+    ]
+
+
+class _DemoSaveFixtureUIA:
+    """固定快照 UIA 源：接口与 UIAProprioceptor.scan/foreground_info 对齐，绝不触真实桌面。"""
+
+    HWND = 10001
+
+    def __init__(self, elements: list[UIElement] | None = None) -> None:
+        self._elements = list(elements) if elements is not None else build_demo_save_fixture_elements()
+
+    def scan(self, hwnd=None, max_nodes=1000, max_depth=12, timeout_s=4.0):
+        return list(self._elements), self.HWND
+
+    def foreground_info(self) -> dict[str, Any]:
+        return {
+            "hwnd": self.HWND, "title": "演示记事本 - 另存为", "pid": 100,
+            "rect": [80, 60, 960, 600], "cursor": (0, 0), "focused_name": "", "dpi_scale": 1.0,
+        }
+
+
+def run_dry_demo(task: str, fixture: str | None = None) -> dict[str, Any]:
     # 强制 DryRunDriver：无论外部默认配置如何，演示全程零真实键鼠注入
     dry_driver = DryRunDriver()
-    rt = NeuroCU(driver=dry_driver, max_steps=4)
+    if fixture is None:
+        rt = NeuroCU(driver=dry_driver, max_steps=4)
+    elif fixture == "demo-save":
+        rt = NeuroCU(driver=dry_driver, uia=_DemoSaveFixtureUIA(), max_steps=4)
+    else:
+        raise ValueError(f"未知演示快照 fixture: {fixture!r}（支持：demo-save）")
     planner = make_local_demo_planner(max_local_clicks=1)
     result = rt.run_task(task, planner)
     all_dry = all(r.get("verdict") == "dry_run" for r in result["verdicts"] if r.get("verdict") not in ("blocked_by_guard", "blocked", "observe_only"))
-    return {
+    out = {
         "task": task,
         "driver_class": type(rt.driver).__name__,
         "is_dry_run_driver": isinstance(rt.driver, DryRunDriver),
@@ -154,6 +204,9 @@ def run_dry_demo(task: str) -> dict[str, Any]:
         "time_summary_steps": result["time_summary"]["steps"],
         "history_text": result["history_text"],
     }
+    if fixture is not None:
+        out["fixture"] = fixture
+    return out
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -167,6 +220,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     pd = sub.add_parser("dry-demo", help="强制 DryRunDriver 跑完整规划-重绑-安全闸-执行演示")
     pd.add_argument("--task", type=str, default="测试", help="任务描述（用于本地规则匹配）")
+    pd.add_argument("--fixture", type=str, default=None, choices=["demo-save"],
+                    help="内置离线演示快照（demo-save），不传则保持默认前台扫描")
 
     return p
 
@@ -186,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
             print(r)
         return 0
     if args.command == "dry-demo":
-        res = run_dry_demo(task=str(args.task))
+        res = run_dry_demo(task=str(args.task), fixture=args.fixture)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
     parser.print_help()

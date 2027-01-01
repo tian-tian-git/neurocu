@@ -29,11 +29,12 @@ from .types import (
     proposal_digest,
     proposal_summary,
 )
-from .orchestrator import CognitiveOrchestrator
+from .orchestrator import CognitiveDryRunExecutor, CognitiveOrchestrator
 from .planners import RuleBasedSimPlanner
 
 __all__ = [
     "CognitiveOrchestrator",
+    "CognitiveDryRunExecutor",
     "CognitiveConfig",
     "ProposedAction",
     "StepTrace",
