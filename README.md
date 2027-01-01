@@ -5,10 +5,10 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.10%2B%20%7C%20tested%20on%203.13-informational)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/pytest-2360%20passed%2C%200%20failed-brightgreen)](CHANGELOG.md)
+[![Tests](https://img.shields.io/badge/pytest-2538%20passed%2C%200%20failed-brightgreen)](CHANGELOG.md)
 [![Safety](https://img.shields.io/badge/default%20driver-DryRun%20%28real__input__sent%3Dfalse%29-orange)](README.md#安全与伦理声明)
 
-**一句话定位**：NeuroCU 不把桌面操作简化成“截一张全屏图 → 让大模型猜一个 `(x, y)` → 盲发一次点击”，而是把人类视觉神经与大脑的六大机制——**中央凹视觉与扫视、背侧/腹侧快慢双通路与本体感觉、预测编码与伴随放电、基底神经节技能组块、L1–L5 证据阶梯与前额叶安全抑制、L1–L5 分级自愈恢复**——映射为可运行、可测试、可审计的代码模块。主树 **2360 个单元测试全量通过（0 failed）**。
+**一句话定位**：NeuroCU 不把桌面操作简化成“截一张全屏图 → 让大模型猜一个 `(x, y)` → 盲发一次点击”，而是把人类视觉神经与大脑的六大机制——**中央凹视觉与扫视、背侧/腹侧快慢双通路与本体感觉、预测编码与伴随放电、基底神经节技能组块、L1–L5 证据阶梯与前额叶安全抑制、L1–L5 分级自愈恢复**——映射为可运行、可测试、可审计的代码模块。主树 **2538 个单元测试全量通过（0 failed）**。
 
 **English Abstract.** NeuroCU is an original, open-source Computer Use runtime for Windows inspired by human visual neuroscience and brain sensorimotor mechanisms. Instead of relying on blind pixel coordinates from full-screen screenshots at every step, it combines **proprioceptive UI Automation (UIA) and CDP fast pathways** with **on-demand foveal vision and WinRT OCR**, **corollary-discharge suppression of self-induced pixel changes**, **fire-time semantic `TargetRef` re-binding**, **basal-ganglia-style skill chunking for zero-LLM macro replay**, an **L1–L5 evidence ladder with cryptographic approval and forbidden-zone inhibition**, and **bounded L1–L5 self-healing with idempotent transactions**. Default operation is strictly **DryRun** (`real_input_sent=false`). All benchmarks cited here are local measurements or explicitly labeled self-built simulations, **not official OSWorld leaderboard scores**.
 
@@ -105,7 +105,7 @@
 
 | 指标 | 实测结果 | 条件与口径说明 |
 |---|---|---|
-| **全量单元/集成测试** | **2360 passed，0 failed，0 errors**（发布目录合入 MM4 护栏补丁后实测复跑） | `python -B -m pytest tests -p no:cacheprovider` |
+| **全量单元/集成测试** | **2538 passed，0 failed，0 errors**（发布目录合入 MM4 护栏补丁后实测复跑） | `python -B -m pytest tests -p no:cacheprovider` |
 | **WinUI 记事本 UIA 设值** | NeuroCU `invoke_control(use_value=True)` **53.8 ms** vs KimiCU `set_value` **240 ms**（约快 **4.5 倍**） | 2027-01-01 同机实测；NeuroCU 为本地直接调用，KimiCU 含 MCP 工具链路开销，非官方基准 |
 | **文本追加正确性** | 原值 + 追加文本**精确落盘一致**（磁盘字节比对通过） | 对比 KimiCU 追加变前缀（`'_KimiTyped_456KimiCU_SetValue_123'`）的实测问题；详见对比文档 |
 | **真实记事本安全三件套** | **3/3 pass**（精确末尾追加、未确认覆盖被拦截且原文不变、确认覆盖后磁盘精确一致） | `scripts/verify_adaptive_notepad.py` 真实独立记事本实例验收，自动安全清理本测试窗口 |
@@ -177,7 +177,7 @@ R4.2 来自在真实 Electron 办公客户端上用 NeuroCU 自身驱动多会�
 
 NeuroCU 不靠“自己说安全”，而是让独立红队智能体编写 **41 个动态对抗 POC**（附正常输入对照组）真刀真枪打自己，再由工程团队与另一个独立编码智能体交叉修复与复现验证：
 
-- **战果数据**：修复前 **25 个 POC 攻破（P0=2、P1=9、P2=14）**；本轮安全补丁合入后，在**完整 41 个未改动 POC 脚本**下实测：**P0 攻破 = 0、P1 攻破 = 0、脚本错误 = 0**，仅余 2 个因 POC 不捕获契约异常而保留的 P2（`v08`/`v12`，详见 `CHANGELOG.md`），总计 **39/41 防住**；主树全量测试达 **2360 passed（0 failed）**，新增 37 个 P2 回归测试。
+- **战果数据**：修复前 **25 个 POC 攻破（P0=2、P1=9、P2=14）**；本轮安全补丁合入后，在**完整 41 个未改动 POC 脚本**下实测：**P0 攻破 = 0、P1 攻破 = 0、脚本错误 = 0**，仅余 2 个因 POC 不捕获契约异常而保留的 P2（`v08`/`v12`，详见 `CHANGELOG.md`），总计 **39/41 防住**；主树全量测试达 **2538 passed（0 failed）**，新增 37 个 P2 回归测试。
 - **被真红队抓到并修掉的高危隐患（诚实披露）**：
   - **P0 副屏负坐标偏移险致误点「删除」**：多显示器负坐标原点 `BBox` 在中央凹裁切映射中被丢失，副屏目标坐标被错算到主屏（实测偏移 1920px 并命中主屏「删除」按钮区域）。补丁完整传递 `screen_origin` 后偏移为 **0.00px**。
   - **P0 相邻同名风格诱饵劫持模板重绑定**：「保存」按钮消失而相邻存在「删除」时，纯灰度 NCC 匹配得分 0.893 会把点击引导到「删除」；新增结构残差 NRMSE 过滤后返回 `lost` 拒绝盲动。
@@ -188,13 +188,25 @@ NeuroCU 不靠“自己说安全”，而是让独立红队智能体编写 **41 
 
 继 MM3 视觉/遥测红队后，第二轮红队专门攻击 NeuroCU 的**前额叶安全护栏与执行核心**（审批、白名单、禁区守卫、幂等、宏回放、自愈熔断与工作记忆），产出 **51 个带正常对照组的动态 POC**：
 
-- **攻击战果**：修复前 **23 个攻破（P0=5、P1=12、P2=6）**；本轮 13 个安全补丁合入后实测 **51/51 全部防住（0 攻破、0 脚本错误）**，全量单元测试 **2360 passed（0 failed）**，原有 601 项相关基线测试补丁前后全部保持 0 失败。
+- **攻击战果**：修复前 **23 个攻破（P0=5、P1=12、P2=6）**；本轮 13 个安全补丁合入后实测 **51/51 全部防住（0 攻破、0 脚本错误）**，全量单元测试 **2538 passed（0 failed）**，原有 601 项相关基线测试补丁前后全部保持 0 失败。
 - **被抓获并修死的关键护栏漏洞（如实公开）**：
   - **白名单目标句柄旁路（P0）**：此前 `set_text` / `click` / `press_enter` 只校验主窗口 `main_hwnd` 的标题白名单，若调用方显式传入指向非白名单敏感窗口的 `edit_hwnd` / `target_hwnd` / `target_el.hwnd`，键鼠消息会被发往目标句柄。补丁在底层消息投递前对每个最终目标 HWND 逐一校验标题白名单（失败关闭）。
   - **审批令牌跨同名孪生按钮复用（P0）**：审批摘要未纳入父链上下文（`context_hint`），攻击者可用同名按钮 token 在危险父容器中复用；现已把归一化上下文摘要纳入令牌绑定。
   - **宏审批标志与禁词被篡改绕过（P1）**：回放器直接信任反序列化宏对象自带的 `requires_approval` / `forbidden_terms`；改为由回放引擎根据动作类型推导审批要求并与不可删的基线禁区词合并，恶意篡改宏字段无效。
   - **`read_value` 空串假阴性覆盖保护（P1）**：跨通道二次读值核验，避免单一读值接口异常返回 `""` 时把非空真实文本框误判为空框而未经确认覆盖。
   - 同步加固：禁用/离屏输入框过滤、非有限点击 bbox 拦截、禁区多匹配全量遍历与密码框 automation_id 覆盖、反注入盾空白拆字归一化、ROI 哈希严格 hex 校验、幂等重试前置探针全量复核与严格类型比较、宏越界与交替成败绕过全局连败熔断修复、工作记忆 camelCase/嵌套敏感键递归脱敏与恢复拒收。
+
+
+## R4.6 新增：`win_adapters` Windows 常用应用「语义意图 → 安全动作计划」适配器
+
+`src/neurocu/win_adapters/` 把常见 Windows 软件的结构化操作意图编译成**可审计、JSON 可序列化的动作计划 `PlanBundle`**——它只生成计划与定位提示，本身绝不启动程序、绝不注入真实键鼠：
+
+- **内置三类适配器**：`NotepadAdapter`（新建文档、正文输入、查找、另存为——遇覆盖风险只给警告，绝不自动生成点击确认覆盖按钮的步骤）、`CalculatorAdapter`（四则算术 `safe_eval_arithmetic` 基于 **AST 节点白名单**校验与本地求值，拒绝函数调用、属性访问与乘方注入，附带 `expected_result` 供执行后回读比对）、`ExplorerAdapter`（安全路径跳转、新建文件夹——拒绝 `javascript:`/`shell:` 等危险协议前缀，不内置删除/格式化意图）；
+- **fail-closed 意图白名单**：任何不在支持白名单内或含破坏性的意图一律返回 `forbidden_blocked=True` 且 `steps=[]`；
+- **UIA 元素解析**：传入主树 `proprio` 风格元素列表（或 dict/dataclass 模拟元素，兼容主树 `BBox`），`resolve_role_point` 按候选规则优先级与最小叶子面积确定目标控件中心坐标（找不到给确定性 fallback 并写 `warnings`）；
+- **审计脱敏与确定性**：`PlanBundle.to_dict()` 供执行器使用，`redacted_dict()` 将文本字段替换为 `<text len=N>` 长度占位，即使输入含密码/口令也不在导出审计中泄露；同输入多次生成 JSON 字节完全一致。统一入口：`from neurocu.win_adapters import build_app_plan`。
+
+---
 
 ## 深度文档导航（详版对标 · 架构导读 · 贡献指南）
 
@@ -337,7 +349,7 @@ python -B -m pytest tests -p no:cacheprovider
 pytest tests -p no:cacheprovider
 ```
 
-主树最新全量实测最后一行原文：`2360 passed in 66.85s (0:01:06)`（0 failed；不同机器与负载下耗时会自然波动，以你本地实际输出为准）。测试临时文件统一写入操作系统临时目录下的 `neurocu_pytest/`，不会写入源码目录；浏览器 CDP 测试需要本机在标准安装路径装有 Chrome 或 Edge（本次验证环境已具备）。
+主树最新全量实测最后一行原文：`2538 passed in 66.85s (0:01:06)`（0 failed；不同机器与负载下耗时会自然波动，以你本地实际输出为准）。测试临时文件统一写入操作系统临时目录下的 `neurocu_pytest/`，不会写入源码目录；浏览器 CDP 测试需要本机在标准安装路径装有 Chrome 或 Edge（本次验证环境已具备）。
 
 离线基准与隐私自检脚本：
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.7] - 2027-01-01
+
+### Added
+- 新增 `src/neurocu/win_adapters/`（Windows 常用应用「语义意图 → 安全动作计划」适配器包：`NotepadAdapter`、`CalculatorAdapter`、`ExplorerAdapter`、统一入口 `build_app_plan`、`resolve_role_point` 等），只生成 JSON 可序列化计划不执行真实动作；fail-closed 意图白名单、AST 算术白名单禁注入、资源管理器危险协议与删除意图硬拦截、`redacted_dict()` 长度占位脱敏、确定性序列化与 UIA 元素中心点解析。
+- 新增 `tests/test_win_adapters.py`（169 项单测，含主树真实类兼容测试）；`test_self_contained_imports.py` 纳入 `win_adapters` 各模块与公共符号校验。
+
+### Verification
+- 主树与发布包全量测试双双 **2538 passed**（0 failed），发布隐私扫描 0 命中。
 ## [0.9.6] - 2027-01-01
 
 ### Added
