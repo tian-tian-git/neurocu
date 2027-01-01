@@ -343,6 +343,72 @@ drv = AdaptiveInputDriver(
 
 ---
 
+## 跨机器通用与游戏/大模型扩展（v0.9.12–v0.9.16）
+
+> 这一组模块面向**任意电脑、任意分辨率/DPI、多显示器与游戏画面**，不绑定特定开发机；所有示例图像均在内存中由 NumPy 生成，不落盘截图。
+
+### 1. 跨机器屏幕坐标契约 `ScreenMapping`（副屏负原点 / DPI / VLM 坐标）
+
+```python
+from neurocu.screen_geometry import ScreenMapping
+
+# 左侧副屏：物理原点 (-2560, 0)，物理尺寸 2560x1440，截给模型的图为 1280x720
+m = ScreenMapping(capture_w=1280, capture_h=720, origin_x=-2560, origin_y=0, source_w=2560, source_h=1440)
+sx, sy = m.image_to_screen(640, 360)
+assert (sx, sy) == (-1280.0, 720.0)
+mx, my = m.from_vlm_point(500, 500, vlm_coord_max=1000.0)  # norm1000 中心点映射
+assert (mx, my) == (-1280, 720)
+```
+
+### 2. 视觉大模型接口隐私硬闸壳 `vlm_gateway`（默认截图不出本机）
+
+```python
+import numpy as np
+from neurocu.vlm_gateway import VLMPolicy, build_chat_request, plan_from_vlm_response, PrivacyGateError
+
+# 默认 allow_cloud=False：非本机回环端点在图像编码前就被拒绝，截图绝不会外发
+try:
+    build_chat_request("https://api.example.com/v1", "demo-vlm", "点击保存", np.zeros((120, 200, 3), np.uint8))
+    raise RuntimeError("should have been blocked by privacy gate")
+except PrivacyGateError:
+    pass
+
+# 本机 Ollama / LM Studio 等 OpenAI 兼容回环服务默认放行；image 坐标自动缩放到 sent_width/sent_height 并映射回原分辨率
+req = build_chat_request("http://127.0.0.1:11434/v1", "local-vlm", "点击保存", np.zeros((120, 200, 3), np.uint8))
+out = plan_from_vlm_response('{"actions":[{"type":"click","x":50,"y":40}]}', req["meta"], coord_space="image")
+assert len(out["actions"]) == 1 and out["plans"][0]["validation"]["ok"]
+```
+
+隐私与安全硬规则：
+
+- **默认仅放行本机回环**：精确匹配 `127.0.0.1`、`localhost`、`[::1]`（拒绝 `127.0.0.1.evil.com`、`192.168.x.x` 局域网地址、userinfo、`file://` 等绕过形式）。
+- **云端双条件授权**：非本机地址必须显式构造 `VLMPolicy(allow_cloud=True)` **且**使用 `https://`；公网明文 `http://` 即使开了 `allow_cloud=True` 也一律拒绝。
+- **双重防篡改校验**：`build_chat_request` 与 `execute_chat` 都执行端点检查，即使调用方手工改掉 `req["url"]` 也会在发出网络请求前被拦截。
+- **内存直编 PNG 零落盘**：仅用标准库 `zlib`/`struct` 在内存中把 numpy RGB 数组编码成 PNG（无需 Pillow、不产生临时截图文件），按 `max_image_side` 缩略减少 token 消耗。
+- **密钥与图像脱敏 + 动作白名单**：异常信息自动经 `redact_secrets` 脱敏（清除 API key、Bearer token 与 base64 图像）；模型输出的动作只接受 9 种输入动作白名单类型（`shell`/`exec` 等未知类型直接进 `rejected`），映射后逐个过 `universal_input_plan.plan_and_validate` 防卡键配对校验——**模块只产出 DryRun 输入计划，自身绝不发送任何真实键鼠**。
+
+### 3. 合成游戏靶场与自运动补偿感知 `synth_arena`（伴随放电验证）
+
+游戏或窗口视角滚动时，朴素整屏差分会把背景整体位移当成“满屏都在变”。`synth_arena` 提供纯内存合成的 2D 游戏世界（非周期纹理地标、边界内反弹目标、固定屏幕坐标 HUD、跨分辨率按钮命中），配合 `perceive_ego_compensated`（只接收两帧图像，不接收仿真真值）先估计全局自运动平移再对齐差分，只把独立运动目标报为残余变化区域：
+
+```python
+import numpy as np
+from neurocu import synth_arena as sa
+
+cfg = sa.default_config(640, 360)
+s0 = sa.init_state(cfg, n_targets=0, seed=11)
+s1 = sa.step_sim(s0, {"cam_dx": 10, "cam_dy": 6})  # 相机右移 10、下移 6，屏幕世界内容左移 10、上移 6
+f0, f1 = sa.render_world_only(s0, cfg), sa.render_world_only(s1, cfg)
+
+r = sa.perceive_ego_compensated(f0, f1, hud_height=cfg.hud_height, max_shift=24, step=2)
+assert (r["best_dx"], r["best_dy"]) == (-10, -6)      # 内容位移方向与相机运动方向相反
+assert r["compensated_changed_ratio"] < r["raw_changed_ratio"]
+```
+
+支持 `(640,360)`、`(800,450)`、`(960,400)` 超宽屏、`(480,800)` 竖屏等多种宽高比；`ui_button_rects(w, h)` 与 `hit_test_button(x, y, w, h)` 按屏幕尺寸比例计算按钮位置并支持精确间隙拒识。
+
+---
+
 ## 运行测试与离线基准
 
 ```powershell
@@ -377,6 +443,13 @@ python -B scripts/release_privacy_scan.py --out "$env:TEMP\neurocu_privacy_scan.
 ```text
 src/neurocu/
 ├── contracts.py        # 冻结数据契约（Point/BBox/UIElement/TargetRef/MotorAction/ScreenPacket）、EvidenceLevel
+├── screen_geometry.py  # 跨机器屏幕映射 ScreenMapping（负坐标副屏 / DPI / VLM norm1000）
+├── spatial_calibration.py # OCR/UIA 锚点偏移自校准 OffsetTransform
+├── label_geometry_resolver.py # 标签文字几何辅助定位
+├── universal_input_plan.py # 通用输入计划编译与防卡键配对校验（纯离线 DryRun）
+├── fovea_frame.py      # 中央凹缩略/兴趣裁剪/连通差分/全局自运动平移估计（纯 NumPy）
+├── synth_arena.py      # 合成 2D 游戏世界与自运动补偿感知靶场（纯内存零截图）
+├── vlm_gateway.py      # 视觉大模型接口隐私硬闸壳（默认仅本机回环、内存编码 PNG、动作安全计划）
 ├── runtime.py          # NeuroCU（NeuroRuntime）主编排闭环，默认 DryRunDriver
 ├── cli.py / __main__.py# doctor / scan / dry-demo 命令行入口
 ├── proprio/            # ctypes UIA COM 本体感觉、空间世界模型、TargetResolver（LRU 精确名称索引）
