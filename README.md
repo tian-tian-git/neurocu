@@ -5,10 +5,10 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.10%2B%20%7C%20tested%20on%203.13-informational)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/pytest-2105%20passed%2C%200%20failed-brightgreen)](CHANGELOG.md)
+[![Tests](https://img.shields.io/badge/pytest-2156%20passed%2C%200%20failed-brightgreen)](CHANGELOG.md)
 [![Safety](https://img.shields.io/badge/default%20driver-DryRun%20%28real__input__sent%3Dfalse%29-orange)](README.md#安全与伦理声明)
 
-**一句话定位**：NeuroCU 不把桌面操作简化成“截一张全屏图 → 让大模型猜一个 `(x, y)` → 盲发一次点击”，而是把人类视觉神经与大脑的六大机制——**中央凹视觉与扫视、背侧/腹侧快慢双通路与本体感觉、预测编码与伴随放电、基底神经节技能组块、L1–L5 证据阶梯与前额叶安全抑制、L1–L5 分级自愈恢复**——映射为可运行、可测试、可审计的代码模块。主树 **2105 个单元测试全量通过（0 failed）**。
+**一句话定位**：NeuroCU 不把桌面操作简化成“截一张全屏图 → 让大模型猜一个 `(x, y)` → 盲发一次点击”，而是把人类视觉神经与大脑的六大机制——**中央凹视觉与扫视、背侧/腹侧快慢双通路与本体感觉、预测编码与伴随放电、基底神经节技能组块、L1–L5 证据阶梯与前额叶安全抑制、L1–L5 分级自愈恢复**——映射为可运行、可测试、可审计的代码模块。主树 **2156 个单元测试全量通过（0 failed）**。
 
 **English Abstract.** NeuroCU is an original, open-source Computer Use runtime for Windows inspired by human visual neuroscience and brain sensorimotor mechanisms. Instead of relying on blind pixel coordinates from full-screen screenshots at every step, it combines **proprioceptive UI Automation (UIA) and CDP fast pathways** with **on-demand foveal vision and WinRT OCR**, **corollary-discharge suppression of self-induced pixel changes**, **fire-time semantic `TargetRef` re-binding**, **basal-ganglia-style skill chunking for zero-LLM macro replay**, an **L1–L5 evidence ladder with cryptographic approval and forbidden-zone inhibition**, and **bounded L1–L5 self-healing with idempotent transactions**. Default operation is strictly **DryRun** (`real_input_sent=false`). All benchmarks cited here are local measurements or explicitly labeled self-built simulations, **not official OSWorld leaderboard scores**.
 
@@ -19,6 +19,7 @@
 - [六大仿生根儿设计（本项目的灵魂）](#六大仿生根儿设计本项目的灵魂)
 - [真实实测数据亮点](#真实实测数据亮点)
 - [R4.2 实战进化：Electron 输入通路强化](#r42-实战进化electron--chromium-输入通路强化仿生根儿不变)
+- [R4.3 新增：前额叶停滞监控 stagnation_guard](#r43-新增前额叶停滞监控-stagnation_guard动作还在发但任务在原地踏步)
 - [与 KimiCU 对比（精简）](#与-kimicu-对比精简)
 - [与市面主流 Computer Use 方案对比（精简）](#与市面主流-computer-use-方案对比精简)
 - [项目来源与协同创作](#项目来源与协同创作)
@@ -99,7 +100,7 @@
 
 | 指标 | 实测结果 | 条件与口径说明 |
 |---|---|---|
-| **全量单元/集成测试** | **2105 passed，0 failed，0 errors**（发布目录合入 R4.2 后实测复跑） | `python -B -m pytest tests -p no:cacheprovider`；测试临时文件写入系统临时目录，仓库零污染 |
+| **全量单元/集成测试** | **2156 passed，0 failed，0 errors**（发布目录合入 R4.3 后实测复跑） | `python -B -m pytest tests -p no:cacheprovider`；测试临时文件写入系统临时目录，仓库零污染 |
 | **WinUI 记事本 UIA 设值** | NeuroCU `invoke_control(use_value=True)` **53.8 ms** vs KimiCU `set_value` **240 ms**（约快 **4.5 倍**） | 2027-01-01 同机实测；NeuroCU 为本地直接调用，KimiCU 含 MCP 工具链路开销，非官方基准 |
 | **文本追加正确性** | 原值 + 追加文本**精确落盘一致**（磁盘字节比对通过） | 对比 KimiCU 追加变前缀（`'_KimiTyped_456KimiCU_SetValue_123'`）的实测问题；详见对比文档 |
 | **真实记事本安全三件套** | **3/3 pass**（精确末尾追加、未确认覆盖被拦截且原文不变、确认覆盖后磁盘精确一致） | `scripts/verify_adaptive_notepad.py` 真实独立记事本实例验收，自动安全清理本测试窗口 |
@@ -122,6 +123,18 @@ R4.2 来自在真实 Electron 办公客户端上用 NeuroCU 自身驱动多会�
 - **框架状态同步与 `prefer_wm_char`（动作回执 ≠ 中枢状态更新）**：实战证实 UIA `ValuePattern.SetValue` 修改了 DOM 文本却不触发 React/Vue 的 `input`/`change` 事件，导致界面看似有字、发送按钮状态却未更新。新增 `set_text(..., prefer_wm_char=True)` 对受控聊天输入框优先走真实键盘事件通道原生触发框架状态更新；
 - **占位符伪信号与读值盲区防护**：自动识别 Chromium 把 `\ufeff` 占位提示语经 UIA Value 暴露的伪信号，并拒绝把 `WM_GETTEXT` 在 Chromium 上的恒空返回误判为「输入框为空」；
 - **异步反馈潜伏期窗口 `verify_timeout_s`**：支持在指定时间窗口内轮询动作后置条件，给前端异步渲染留出反馈时间，防止过早降级造成二次点击（默认 `0.0` 保持向后兼容）；并新增白名单保护的 `press_enter` 与 `submit` 参数。
+
+## R4.3 新增：前额叶停滞监控 `stagnation_guard`（动作还在发，但任务在原地踏步？）
+
+借鉴多智能体防死循环经验并融入仿生根儿（前额叶对自动化习惯的监控与熔断）：
+
+- **解决什么盲区**：`recovery` 负责「单次动作失败（ok=False）后如何自愈与连败熔断」；但真实 Agent 最常见的卡死是 **`ok=True` 却毫无进展**——反复点击同一个按钮页面不跳转、或陷入 A→B→A→B 状态振荡。
+- **三类确定性信号**（纯标准库、零外部模型调用）：
+  - `state_oscillation`：检测最近状态摘要序列中周期 `2..oscillation_max_period`（默认 2–3）且重复满 2 个周期的振荡环，排除正常「上一步→下一步」单次往返与纯静态 `AAAA` 误判；
+  - `repeated_identical_state`：滑动窗口内相同「动作指纹 + 状态摘要」累计达阈值（坐标按 8px 桶量化容忍 ±3~4px 手抖）；
+  - `state_digest_unchanged`：连续状态摘要保持不变的步数超阈值。
+- **防误报与隐私脱敏**：`state_digest=None`（感受器缺失）时不做 `None == None` 误判，仅按动作重复给低置信度 `warn` 并置 `state_digest_missing=True`；内部窗口、`evidence` 与 `checkpoint()` **只存 SHA-256 哈希与长度，绝不保存明文输入文本**。
+- **分级抑制与质检点**：`warn → switch_strategy → halt_for_review` 阶梯升级；需连续 `recovery_progress_steps` 步真实状态推进才恢复 `ok`；`checkpoint()` / `restore()` 支持原子快照恢复，内置 `RLock` 线程安全。
 
 ## 与 KimiCU 对比（精简）
 
@@ -256,7 +269,7 @@ python -B -m pytest tests -p no:cacheprovider
 pytest tests -p no:cacheprovider
 ```
 
-主树 R4.2 实测最后一行原文：`2105 passed in 66.41s (0:01:06)`（0 failed；不同机器与负载下耗时会自然波动，以你本地实际输出为准）。测试临时文件统一写入操作系统临时目录下的 `neurocu_pytest/`，不会写入源码目录；浏览器 CDP 测试需要本机在标准安装路径装有 Chrome 或 Edge（本次验证环境已具备）。
+主树 R4.3 实测最后一行原文：`2156 passed in 66.09s (0:01:06)`（0 failed；不同机器与负载下耗时会自然波动，以你本地实际输出为准）。测试临时文件统一写入操作系统临时目录下的 `neurocu_pytest/`，不会写入源码目录；浏览器 CDP 测试需要本机在标准安装路径装有 Chrome 或 Edge（本次验证环境已具备）。
 
 离线基准与隐私自检脚本：
 

@@ -150,3 +150,8 @@ NeuroCU 的差异化不是多叠几个 agent 名字，而是把**人类视觉神
 - ByteDance / 字节跳动团队：*UI-TARS: Pioneering Automated GUI Interaction with Native Agents* 技术报告，以及 UI-TARS-2 公开技术报告与公开综述引用（47.5% OSWorld 引用口径）。
 - Microsoft：Fara-7B 公开模型卡与技术报告（WebTailBench 38% 口径）、*OmniParser: Screen Parsing Tool for Pure Vision Based GUI Agent* 论文与开源项目、Playwright MCP 官方仓库与文档、UFO / UFO² 公开论文与开源文档、UiPath ScreenPlay 公开产品技术介绍（UiPath 公司）。
 - 开源社区与独立团队：Browser Use（`browser-use`）开源项目与文档（WebVoyager 早期约 89% 口径）、UGround 公开论文与项目主页、Simular AI Agent S2 / S3 公开技术材料（Agent S2 50 步 OSWorld 33.7% 第三方/报告引用口径）、Agentic Lybic 公开论文（arXiv:2509.11067）与项目资料、Open Interpreter 开源项目文档、OSWorld 公开基准论文与榜单说明。
+
+
+## 路线图落地更新（v0.9.2）
+
+借鉴路线图中「参考 Lybic / Agent S2 的相同动作指纹与状态停滞检测」已落地为独立子包 `neurocu.stagnation_guard`（动作指纹 + 状态摘要无进展 + 2–3 周期振荡检测 + `warn → switch_strategy → halt_for_review` 分级抑制 + 线程安全质检点快照），与原有 `recovery`（动作失败自愈）正交互补，不改动任何仿生根儿机制。新增 48 个单测全过，全量测试达 **2156 passed**。

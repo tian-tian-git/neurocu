@@ -4,6 +4,12 @@ All notable changes to NeuroCU are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/). All test counts below are real local runs (`pytest tests -p no:cacheprovider`), with zero deleted assertions.
 
+## [0.9.2] - 2027-01-01 — R4.3 前额叶停滞监控与周期质检点（2156 tests）
+
+### Added
+- 新增子包 `neurocu.stagnation_guard`（`fingerprints.py`、`guard.py`）：动作指纹桶量化、文本仅哈希脱敏、相同动作重复/无进展/周期振荡三信号检测、`warn → switch_strategy → halt_for_review` 分级抑制与恢复计数、`checkpoint`/`restore` 原子快照与 `threading.RLock` 并发安全。
+- 新增 48 个专项单元测试（`tests/stagnation_guard/test_stagnation_guard.py`）并纳入 `test_self_contained_imports.py` 自包含清单；主树全量实测 **`2156 passed in 66.09s (0:01:06)`**（0 failed）。
+
 ## [0.9.1] - 2027-01-01 — R4.2 实战 Electron 输入通路强化（2105 tests）
 
 ### Added
