@@ -697,3 +697,233 @@ def test_subprocess_selftest_mock_pure_offline(tmp_path, steps, exp_calls):
     assert data["network_sockets_used"] == 0
     assert list(sub_cwd.iterdir()) == []
     assert list(tmp_path.rglob("*.png")) == [] and list(tmp_path.rglob("*.json")) == []
+
+
+# --------------------------- 11. KC-61 路径安全闸绕过回归测试 ---------------------------
+
+KC61_PKG_DIR = Path(lvc.__file__).resolve().parent
+KC61_REPO_ROOT = Path(lvc.__file__).resolve().parents[2]
+
+
+def kc61_ext_backslash(p) -> str:
+    return "\\\\?\\" + str(p)
+
+
+def kc61_ext_forward(p) -> str:
+    return "//?/" + str(p).replace("\\", "/")
+
+
+def kc61_upper_drive_prefix(p) -> str:
+    s = str(p)
+    drive, rest = s[:2], s[2:]
+    return "\\\\?\\" + drive.upper() + rest.upper()
+
+
+# --- debug_dir 守卫：扩展长度前缀规范化 ---
+
+@pytest.mark.parametrize("variant", ["backslash", "forward", "subdir_back", "subdir_fwd", "upper_drive", "trailing_space"])
+def test_kc61_debug_dir_prefix_variants_forbidden(variant):
+    if variant == "backslash":
+        raw = kc61_ext_backslash(KC61_PKG_DIR)
+    elif variant == "forward":
+        raw = kc61_ext_forward(KC61_PKG_DIR)
+    elif variant == "subdir_back":
+        raw = kc61_ext_backslash(KC61_PKG_DIR) + "\\kc61_nonexistent_sub\\deep"
+    elif variant == "subdir_fwd":
+        raw = kc61_ext_forward(KC61_PKG_DIR) + "/kc61_nonexistent_sub/deep"
+    elif variant == "upper_drive":
+        raw = kc61_upper_drive_prefix(KC61_PKG_DIR)
+    else:
+        raw = kc61_ext_backslash(KC61_PKG_DIR) + " "
+    assert lvc._is_forbidden_debug_dir(Path(raw).resolve()) is True
+
+
+def test_kc61_debug_dir_plain_src_and_repo_root_forbidden():
+    assert lvc._is_forbidden_debug_dir(Path(KC61_PKG_DIR)) is True
+    assert lvc._is_forbidden_debug_dir(KC61_REPO_ROOT) is True
+    assert lvc._is_forbidden_debug_dir(Path(kc61_ext_backslash(KC61_REPO_ROOT))) is True
+
+
+def test_kc61_debug_dir_tmp_path_outside_src_allowed(tmp_path):
+    assert lvc._is_forbidden_debug_dir(tmp_path) is False
+    assert lvc._is_forbidden_debug_dir(tmp_path / "brand_new_dir_kc61") is False
+
+
+def test_kc61_debug_dir_reserved_device_leaf_forbidden(tmp_path):
+    for name in ("NUL", "con.txt", "COM1", "lpt2.log"):
+        assert lvc._is_forbidden_debug_dir(tmp_path / name) is True
+
+
+def test_kc61_debug_dir_ads_colon_forbidden(tmp_path):
+    assert lvc._is_forbidden_debug_dir(tmp_path / "mydir:stream") is True
+    assert lvc._is_forbidden_debug_dir(tmp_path / "child:ads" / "leaf") is True
+
+
+def test_kc61_debug_dir_nonexistent_safe_no_raise(tmp_path):
+    missing = tmp_path / "a" / "b" / "c"
+    assert lvc._is_forbidden_debug_dir(missing) is False
+
+
+@pytest.mark.parametrize("prefix_kind", ["backslash", "forward"])
+def test_kc61_run_session_extended_prefix_debug_dir_refused_no_write(prefix_kind):
+    target = KC61_PKG_DIR / "kc61_never_created_dbg"
+    assert not target.exists()
+    before_names = sorted(p.name for p in KC61_PKG_DIR.iterdir())
+    raw = kc61_ext_backslash(target) if prefix_kind == "backslash" else kc61_ext_forward(target)
+    tr = make_transport([{"thought": "ok", "actions": []}])
+    with pytest.raises(ValueError, match="debug_dir_inside_repo_refused"):
+        lvc.run_live_session(base_cfg(save_debug_dir=raw), frame_provider=make_frame, transport=tr)
+    assert not target.exists() and tr.calls == []
+    assert sorted(p.name for p in KC61_PKG_DIR.iterdir()) == before_names
+
+
+def test_kc61_run_session_extended_prefix_repo_root_debug_dir_refused():
+    before_names = sorted(p.name for p in KC61_REPO_ROOT.iterdir())
+    raw = kc61_ext_backslash(KC61_REPO_ROOT)
+    with pytest.raises(ValueError, match="debug_dir_inside_repo_refused"):
+        lvc.run_live_session(base_cfg(save_debug_dir=raw), frame_provider=make_frame, transport=make_transport([{}]))
+    assert sorted(p.name for p in KC61_REPO_ROOT.iterdir()) == before_names
+
+
+def test_kc61_main_extended_prefix_debug_dir_rc2_and_no_fs_change(capsys):
+    target = KC61_PKG_DIR / "kc61_main_ext_dbg_never"
+    assert not target.exists()
+    rc = lvc.main(["--goal", "g", "--save-debug-dir", kc61_ext_backslash(target)])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["error"] == "config_rejected" and not target.exists()
+
+
+# --- report_out 守卫：扩展前缀、尾随空格/点、ADS 冒号、保留设备名 ---
+
+@pytest.mark.parametrize("variant", ["backslash", "forward", "subdir_back", "upper_drive", "dot_segment"])
+def test_kc61_report_out_extended_prefix_src_refused(variant):
+    if variant == "backslash":
+        raw = kc61_ext_backslash(KC61_PKG_DIR) + "\\kc61_evil_report.json"
+    elif variant == "forward":
+        raw = kc61_ext_forward(KC61_PKG_DIR) + "/kc61_evil_report.json"
+    elif variant == "subdir_back":
+        raw = kc61_ext_backslash(KC61_PKG_DIR) + "\\kc61_sub\\kc61_evil.json"
+    elif variant == "upper_drive":
+        raw = kc61_upper_drive_prefix(KC61_PKG_DIR) + "\\kc61_evil.json"
+    else:
+        raw = kc61_ext_backslash(SRC_DIR) + "\\neurocu\\..\\neurocu\\kc61_evil.json"
+    with pytest.raises(ValueError) as ei:
+        lvc._check_report_out_path(raw)
+    assert str(ei.value) == "report_out_inside_src_refused"
+    assert not (KC61_PKG_DIR / "kc61_evil_report.json").exists()
+    assert not (KC61_PKG_DIR / "kc61_evil.json").exists()
+
+
+def test_kc61_report_out_image_suffix_in_src_keeps_image_error_code():
+    raw = kc61_ext_backslash(KC61_PKG_DIR) + "\\evil.png"
+    with pytest.raises(ValueError) as ei:
+        lvc._check_report_out_path(raw)
+    assert str(ei.value) == "report_out_image_suffix_refused"
+
+
+@pytest.mark.parametrize("name", ["cover.png ", "cover.png.", "photo.JPG ", "a.jpeg ", "foo.JPEG..", "bar.jpg .", "baz.png..."])
+def test_kc61_report_out_trailing_space_dot_image_suffix_refused(tmp_path, name):
+    with pytest.raises(ValueError) as ei:
+        lvc._check_report_out_path(str(tmp_path / name))
+    assert str(ei.value) == "report_out_image_suffix_refused"
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("name,code", [
+    ("report.txt:stream", "report_out_ads_colon_refused"),
+    ("a:evil.png", "report_out_image_suffix_refused"),
+    ("notes.md:hidden", "report_out_ads_colon_refused"),
+])
+def test_kc61_report_out_ads_colon_refused(tmp_path, name, code):
+    with pytest.raises(ValueError) as ei:
+        lvc._check_report_out_path(str(tmp_path / name))
+    assert str(ei.value) == code
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_kc61_report_out_ads_colon_in_parent_component_refused(tmp_path):
+    p = tmp_path / "dir:stream" / "report.json"
+    with pytest.raises(ValueError) as ei:
+        lvc._check_report_out_path(str(p))
+    assert str(ei.value) == "report_out_ads_colon_refused"
+
+
+@pytest.mark.parametrize("name", ["NUL", "con.json", "COM1.txt", "lpt1.log", "PRN", "aux.json", "COM9", "LPT9.log", "nul.txt "])
+def test_kc61_report_out_reserved_device_refused(tmp_path, name):
+    with pytest.raises(ValueError) as ei:
+        lvc._check_report_out_path(str(tmp_path / name))
+    assert str(ei.value) == "report_out_reserved_device_refused"
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_kc61_report_out_normal_json_returns_clean_resolved_path(tmp_path):
+    target = tmp_path / "report.json"
+    got = lvc._check_report_out_path(str(target))
+    assert isinstance(got, Path) and got == target.resolve()
+    assert not str(got).startswith("\\\\?\\")
+
+
+def test_kc61_report_out_normal_tmp_path_with_extended_input_refused_or_clean(tmp_path):
+    p = tmp_path / "ok_report.json"
+    got = lvc._check_report_out_path(kc61_ext_backslash(p))
+    assert isinstance(got, Path) and got.name == "ok_report.json"
+    assert not str(got).startswith("\\\\?\\")
+
+
+def test_kc61_main_extended_prefix_report_out_refused_before_capture(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(lvc, "_default_frame_provider", lambda: calls.append(1) or make_frame())
+    raw = kc61_ext_backslash(KC61_PKG_DIR) + "\\kc61_main_evil.json"
+    rc = lvc.main(["--goal", "g", "--report-out", raw])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["error"] == "config_rejected" and calls == []
+    assert not (KC61_PKG_DIR / "kc61_main_evil.json").exists()
+
+
+# --- 纯规范化与包含关系边界 ---
+
+def test_kc61_strip_extended_prefix_unc_and_local():
+    assert lvc._strip_extended_prefix("\\\\?\\UNC\\srv\\share\\x") == "\\\\srv\\share\\x"
+    assert lvc._strip_extended_prefix("//?/UNC/srv/share/x") == "\\\\srv\\share\\x"
+    assert lvc._strip_extended_prefix("\\\\?\\uNc\\srv\\share\\y") == "\\\\srv\\share\\y"
+    drive = str(KC61_PKG_DIR)[:2]
+    assert lvc._strip_extended_prefix("\\\\?\\" + drive + "\\a\\b") == drive + "\\a\\b"
+    assert lvc._strip_extended_prefix("//?/" + drive + "/a/b") == drive + "\\a\\b"
+    plain = drive + "\\plain\\x.json"
+    assert lvc._strip_extended_prefix(plain) == plain
+
+
+def test_kc61_path_identity_ignores_prefix_case_and_trailing_chars():
+    base_id = lvc._path_identity(KC61_PKG_DIR)
+    assert lvc._path_identity(kc61_ext_backslash(KC61_PKG_DIR)) == base_id
+    assert lvc._path_identity(kc61_ext_forward(KC61_PKG_DIR)) == base_id
+    assert lvc._path_identity(kc61_ext_backslash(KC61_PKG_DIR) + " .") == base_id
+    assert lvc._path_identity(kc61_upper_drive_prefix(KC61_PKG_DIR)) == base_id
+
+
+def test_kc61_is_within_boundary_no_sibling_prefix_false_positive():
+    assert lvc._is_within("c:\\foo", "c:\\foo") is True
+    assert lvc._is_within("c:\\foo\\bar", "c:\\foo") is True
+    assert lvc._is_within("c:\\foobar", "c:\\foo") is False
+    assert lvc._is_within("c:\\foo", "c:\\foobar") is False
+
+
+def test_kc61_src_sibling_name_not_treated_as_src_inside():
+    sibling = SRC_DIR.parent / "src_backup_kc61_never_created"
+    assert not sibling.exists()
+    assert lvc._is_within(lvc._path_identity(sibling), lvc._path_identity(SRC_DIR)) is False
+    got = lvc._check_report_out_path(str(sibling / "report.json"))
+    assert got.name == "report.json" and not sibling.exists()
+
+
+def test_kc61_neurocu_sibling_name_not_treated_as_pkg_inside():
+    sibling = KC61_PKG_DIR.parent / "neurocu_backup_kc61_never_created"
+    assert lvc._is_within(lvc._path_identity(sibling), lvc._path_identity(KC61_PKG_DIR)) is False
+
+
+def test_kc61_no_leftover_files_in_pkg_or_repo_root():
+    assert list(KC61_PKG_DIR.glob("*.png")) == []
+    for p in KC61_PKG_DIR.iterdir():
+        assert not p.name.startswith("kc61_"), p.name
+    for p in KC61_REPO_ROOT.iterdir():
+        assert not p.name.startswith("kc61_"), p.name

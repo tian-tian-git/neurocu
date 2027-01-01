@@ -309,26 +309,87 @@ def _default_real_executor() -> Callable[[MotorAction], Any]:
     return Win32InputDriver(allow_real_input=True).execute
 
 
+_RESERVED_DEVICE_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+
+def _strip_extended_prefix(path_str: str) -> str:
+    s = str(path_str)
+    low = s.lower()
+    if low.startswith("\\\\?\\unc\\") or low.startswith("//?/unc/"):
+        return "\\\\" + s[8:].replace("/", "\\")
+    if low.startswith("\\\\?\\") or low.startswith("//?/") or s.startswith("\\\\.\\") or s.startswith("//./"):
+        return s[4:].replace("/", "\\")
+    return s
+
+
+def _is_drive_component(part: str) -> bool:
+    return len(part) == 2 and part[1] == ":" and part[0].isalpha()
+
+
+def _path_identity(p: Path | str) -> str:
+    resolved = Path(p).expanduser().resolve()
+    raw = _strip_extended_prefix(str(resolved))
+    norm = os.path.normpath(raw.replace("/", "\\"))
+    cleaned = []
+    for part in norm.split("\\"):
+        cleaned.append(part if _is_drive_component(part) else part.rstrip(" ."))
+    return os.path.normcase(os.path.normpath("\\".join(cleaned)))
+
+
+def _is_within(child_id: str, parent_id: str) -> bool:
+    return child_id == parent_id or child_id.startswith(parent_id.rstrip("\\") + "\\")
+
+
+def _has_non_drive_colon(path_str: str) -> bool:
+    s = _strip_extended_prefix(str(path_str)).replace("/", "\\")
+    for part in s.split("\\"):
+        if not part or _is_drive_component(part):
+            continue
+        if ":" in part:
+            return True
+    return False
+
+
+def _is_reserved_device_leaf(name: str) -> bool:
+    leaf = name.rstrip(" .")
+    return leaf.split(".")[0].upper() in _RESERVED_DEVICE_NAMES
+
+
 def _is_forbidden_debug_dir(resolved: Path) -> bool:
-    if (resolved / ".git").exists():
+    try:
+        if (resolved / ".git").exists():
+            return True
+    except OSError:
+        pass
+    if _has_non_drive_colon(str(resolved)) or _is_reserved_device_leaf(resolved.name):
         return True
-    repo_root = Path(__file__).resolve().parents[2]
-    if resolved == repo_root or repo_root in resolved.parents:
+    res_id = _path_identity(resolved)
+    repo_root_id = _path_identity(Path(__file__).resolve().parents[2])
+    if _is_within(res_id, repo_root_id):
         # 兼容本仓库 conftest 指定的 pytest 临时目录；发布仓库中该临时目录在仓库外。
-        tmp_base = Path(tempfile.gettempdir()).resolve()
-        if resolved != tmp_base and tmp_base not in resolved.parents:
+        tmp_id = _path_identity(Path(tempfile.gettempdir()).resolve())
+        if not _is_within(res_id, tmp_id):
             return True
     return False
 
 
 def _check_report_out_path(report_out: str) -> Path:
     out = Path(report_out).expanduser().resolve()
-    if out.suffix.lower() in (".png", ".jpg", ".jpeg"):
+    leaf = out.name.rstrip(" .")
+    if leaf.lower().endswith((".png", ".jpg", ".jpeg")):
         raise ValueError("report_out_image_suffix_refused")
+    if _has_non_drive_colon(str(out)) or ":" in out.name:
+        raise ValueError("report_out_ads_colon_refused")
+    if _is_reserved_device_leaf(out.name):
+        raise ValueError("report_out_reserved_device_refused")
     src_root = Path(__file__).resolve().parents[1]
-    if out == src_root or src_root in out.parents:
+    if _is_within(_path_identity(out), _path_identity(src_root)):
         raise ValueError("report_out_inside_src_refused")
-    return out
+    return Path(_strip_extended_prefix(str(out)))
 
 
 def _preprocess_model_text(text: str) -> tuple[str, bool, str]:
@@ -392,7 +453,7 @@ def run_live_session(
 
     debug_dir: Path | None = None
     if config.save_debug_dir:
-        debug_dir = Path(config.save_debug_dir).expanduser().resolve()
+        debug_dir = Path(_strip_extended_prefix(str(Path(config.save_debug_dir).expanduser().resolve())))
         if _is_forbidden_debug_dir(debug_dir):
             raise ValueError("debug_dir_inside_repo_refused")
 
