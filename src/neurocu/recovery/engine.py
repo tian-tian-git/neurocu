@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 from dataclasses import asdict, dataclass
 from typing import Any, Optional
 
@@ -58,6 +59,22 @@ class RecoveryEngine:
         if min(max_local_attempts, max_slow_model_uses, max_total_failures,
                cooldown_base_ms, cooldown_cap_ms) <= 0:
             raise ValueError("budgets and cooldown base/cap must be positive")
+        for _name, _val in (
+            ("max_local_attempts", max_local_attempts),
+            ("max_slow_model_uses", max_slow_model_uses),
+            ("max_total_failures", max_total_failures),
+            ("cooldown_base_ms", cooldown_base_ms),
+            ("cooldown_cap_ms", cooldown_cap_ms),
+        ):
+            if isinstance(_val, bool) or not isinstance(_val, int) or _val <= 0:
+                raise ValueError(f"{_name} must be a positive int, got {_val!r}")
+        for _name, _val in (
+            ("max_total_elapsed_ms", max_total_elapsed_ms),
+            ("max_step_elapsed_ms", max_step_elapsed_ms),
+        ):
+            if (isinstance(_val, bool) or not isinstance(_val, (int, float))
+                    or not math.isfinite(float(_val)) or float(_val) < 0):
+                raise ValueError(f"{_name} must be a finite non-negative number, got {_val!r}")
         self.seed = int(seed)
         self.max_local_attempts = int(max_local_attempts)
         self.max_slow_model_uses = int(max_slow_model_uses)
@@ -154,9 +171,24 @@ class RecoveryEngine:
     def decide(self, obs: FailureObservation) -> RecoveryPlan:
         """基于当前观测与历史轨迹给出唯一确定性恢复计划。"""
         self.decisions += 1
-        task_id, step_id = obs.task_id, obs.step_id
-        streak = self._step_streak(task_id, step_id)
-        kind = obs.failure_kind
+        try:
+            task_id, step_id = obs.task_id, obs.step_id
+            kind = obs.failure_kind
+            if isinstance(kind, FailureKind):
+                kind = kind.value
+            if kind not in {k.value for k in FailureKind}:
+                raise ValueError(f"unknown failure_kind: {kind!r}")
+            for _fname in ("elapsed_total_ms", "retry_budget_remaining",
+                           "evidence_level_reached", "expected_evidence", "ui_diff_ratio"):
+                _v = getattr(obs, _fname)
+                if isinstance(_v, bool) or not isinstance(_v, (int, float)) or not math.isfinite(float(_v)):
+                    raise ValueError(f"{_fname} must be a finite number, got {_v!r}")
+            if obs.retry_budget_remaining < 0 or obs.elapsed_total_ms < 0:
+                raise ValueError("negative budget or elapsed time")
+            streak = self._step_streak(task_id, step_id)
+        except Exception as exc:  # noqa: BLE001 - 非法/不可读观测一律保守熔断
+            return self._stop("", "", "invalid_observation_stop",
+                              f"非法或不可读的观测输入，保守熔断请求人工接管：{type(exc).__name__}: {exc}")
 
         # ===== 安全禁区与硬红线：绝不自动绕过 =====
         if kind == FailureKind.FORBIDDEN_BLOCKED.value or obs.requires_approval:
@@ -311,18 +343,32 @@ class RecoveryEngine:
 
         ``obs`` 可选：传入时记录真实失败类型、屏幕变化率与耗时，供 L3/L4 精确判定。
         """
+        if not isinstance(plan, RecoveryPlan):
+            raise ValueError(f"plan must be RecoveryPlan, got {type(plan).__name__}")
+        try:
+            failure_kind = "success" if success else (obs.failure_kind if obs is not None else "failure")
+            elapsed_total_ms = float(obs.elapsed_total_ms if obs is not None else plan.cooldown_ms)
+            ui_diff_ratio = float(obs.ui_diff_ratio if obs is not None else 0.0)
+            is_high_risk_action = bool(obs.is_high_risk_action if obs is not None else False)
+            is_sensitive_input = bool(obs.is_sensitive_input if obs is not None else False)
+            if not math.isfinite(elapsed_total_ms) or not math.isfinite(ui_diff_ratio):
+                raise ValueError("non-finite observation metric")
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError(f"invalid record_outcome input: {type(exc).__name__}: {exc}") from exc
         key = self._key(task_id, step_id)
         lst = self.history.setdefault(key, [])
         entry = _HistoryEntry(
             attempt_index=len(lst),
-            failure_kind="success" if success else (obs.failure_kind if obs else "failure"),
+            failure_kind=failure_kind,
             level=int(plan.level),
             strategy=plan.strategy,
             success=bool(success),
-            elapsed_total_ms=float(obs.elapsed_total_ms if obs else plan.cooldown_ms),
-            ui_diff_ratio=float(obs.ui_diff_ratio if obs else 0.0),
-            is_high_risk_action=bool(obs.is_high_risk_action if obs else False),
-            is_sensitive_input=bool(obs.is_sensitive_input if obs else False),
+            elapsed_total_ms=elapsed_total_ms,
+            ui_diff_ratio=ui_diff_ratio,
+            is_high_risk_action=is_high_risk_action,
+            is_sensitive_input=is_sensitive_input,
         )
         self.audit.append({"task_id": task_id, "step_id": step_id, **asdict(entry)})
         if len(self.audit) > 1000:

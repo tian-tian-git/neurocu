@@ -20,6 +20,26 @@ from neurocu.contracts import TargetRef, UIElement
 from neurocu.label_geometry_resolver import _extract_ocr_token, resolve_with_label_geometry
 
 
+def _is_finite_number(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except (OverflowError, ValueError):
+        return False
+
+
+def _box_center(box: Any) -> Optional[tuple[float, float]]:
+    try:
+        cx = float(box.cx)
+        cy = float(box.cy)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return None
+    if not (math.isfinite(cx) and math.isfinite(cy)):
+        return None
+    return (cx, cy)
+
+
 @dataclass(frozen=True)
 class OffsetTransform:
     """OCR → UIA 物理像素平移变换；``applied=False`` 时严格恒等。"""
@@ -31,10 +51,29 @@ class OffsetTransform:
     total_anchors: int
     reason: str
 
+    def __post_init__(self) -> None:
+        if not _is_finite_number(self.dx):
+            raise ValueError(f"dx 必须是有限数值，当前为 {self.dx!r}")
+        if not _is_finite_number(self.dy):
+            raise ValueError(f"dy 必须是有限数值，当前为 {self.dy!r}")
+        if not isinstance(self.applied, bool):
+            raise ValueError(f"applied 必须是 bool，当前为 {self.applied!r}")
+        for _name, _val in (("inliers", self.inliers), ("total_anchors", self.total_anchors)):
+            if isinstance(_val, bool) or not isinstance(_val, int) or _val < 0:
+                raise ValueError(f"{_name} 必须是非负整数，当前为 {_val!r}")
+
     def to_uia_point(self, x: float, y: float) -> tuple[float, float]:
+        if not _is_finite_number(x):
+            raise ValueError(f"x 必须是有限数值，当前为 {x!r}")
+        if not _is_finite_number(y):
+            raise ValueError(f"y 必须是有限数值，当前为 {y!r}")
+        fx, fy = float(x), float(y)
         if self.applied:
-            return (x + self.dx, y + self.dy)
-        return (x, y)
+            rx, ry = fx + self.dx, fy + self.dy
+            if not (math.isfinite(rx) and math.isfinite(ry)):
+                raise ValueError("平移后坐标超出有限数值范围")
+            return (rx, ry)
+        return (fx, fy)
 
 
 def _coerce_xy(raw: Any) -> Optional[tuple[float, float]]:
@@ -44,7 +83,10 @@ def _coerce_xy(raw: Any) -> Optional[tuple[float, float]]:
     for v in raw:
         if isinstance(v, bool) or not isinstance(v, (int, float)):
             return None
-        fv = float(v)
+        try:
+            fv = float(v)
+        except (OverflowError, ValueError):
+            return None
         if not math.isfinite(fv):
             return None
         vals.append(fv)
@@ -64,7 +106,10 @@ def _coerce_anchor_item(item: Any) -> Optional[tuple[float, float]]:
 def _config_number(value: Any, name: str, *, maximum: Optional[float] = None) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{name} 必须是有限数值，当前为 {value!r}")
-    fv = float(value)
+    try:
+        fv = float(value)
+    except (OverflowError, ValueError) as exc:
+        raise ValueError(f"{name} 必须是有限数值，当前为 {value!r}") from exc
     if not math.isfinite(fv) or fv < 0.0:
         raise ValueError(f"{name} 必须是有限非负数值，当前为 {value!r}")
     if maximum is not None and fv > maximum:
@@ -147,8 +192,11 @@ def collect_name_anchors(
         norm = _norm_name(name)
         if not norm:
             continue
+        center = _box_center(box)
+        if center is None:
+            continue
         uia_counts[norm] = uia_counts.get(norm, 0) + 1
-        uia_centers[norm] = (float(box.cx), float(box.cy))
+        uia_centers[norm] = center
 
     ocr_counts: dict[str, int] = {}
     ocr_centers: dict[str, tuple[float, float]] = {}
@@ -159,8 +207,11 @@ def collect_name_anchors(
         norm = _norm_name(text)
         if not norm:
             continue
+        center = _box_center(box)
+        if center is None:
+            continue
         ocr_counts[norm] = ocr_counts.get(norm, 0) + 1
-        ocr_centers[norm] = (float(box.cx), float(box.cy))
+        ocr_centers[norm] = center
 
     common = sorted(
         name for name, cnt in uia_counts.items()

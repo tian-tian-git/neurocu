@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import threading
 import time
 from typing import Any, Callable, Iterable, Optional
 
@@ -98,6 +99,8 @@ class IdempotentTransactionRunner:
             return False
         if not isinstance(probe, dict):
             raise ProbeError(f"probe must be dict or None, got {type(probe).__name__}")
+        if not isinstance(state, dict):
+            raise ProbeError(f"state must be dict, got {type(state).__name__}")
         kind = str(probe.get("kind") or "").strip().lower()
         if kind == "field_equals":
             field = probe.get("field")
@@ -126,6 +129,26 @@ class IdempotentTransactionRunner:
                 raise ProbeError("'and' probe requires a non-empty 'probes' list")
             return all(cls.evaluate_probe(s, state) for s in subs)
         raise ProbeError(f"unknown probe kind: {kind!r}")
+
+    @classmethod
+    def _validate_probe_structure(cls, probe: dict[str, Any] | None) -> None:
+        """在物理执行前静态校验探针结构，避免后置探针格式错误在动作已生效后裸崩。"""
+        if probe is None:
+            return
+        if not isinstance(probe, dict):
+            raise ProbeError(f"probe must be dict or None, got {type(probe).__name__}")
+        kind = str(probe.get("kind") or "").strip().lower()
+        if "${" in kind:
+            return  # 待槽位解析后再校验
+        if kind == "and":
+            subs = probe.get("probes")
+            if not isinstance(subs, list) or not subs:
+                raise ProbeError("'and' probe requires a non-empty 'probes' list")
+            for sub in subs:
+                cls._validate_probe_structure(sub)
+            return
+        if kind not in {"field_equals", "field_contains", "window_exists", "text_present"}:
+            raise ProbeError(f"unknown probe kind: {kind!r}")
 
     @classmethod
     def default_postcondition(
@@ -233,11 +256,16 @@ class IdempotentTransactionRunner:
         ids = [s.step_id for s in step_list]
         if len(ids) != len(set(ids)):
             raise ValueError("duplicate step_id in transaction")
+        for s in step_list:
+            for pval in (s.precondition_probe, s.postcondition):
+                if isinstance(pval, dict):
+                    self._validate_probe_structure(pval)
 
         executed = 0
         skipped_probe = 0
         skipped_checkpoint = 0
         failed_step: Optional[str] = None
+        uncertain_failed_step: Optional[str] = None
         executed_this_run: list[StepSpec] = []  # 仅本 run 实际执行成功的步骤才参与补偿
         compensated_steps: list[str] = []
         receipt_lost_recovered = 0
@@ -245,23 +273,36 @@ class IdempotentTransactionRunner:
         physical_execute_calls = 0
 
         for step in step_list:
-            action, probe, compensate, post_probe = self._resolve_step(step, ctx)
-            self._emit(ctx, "STEP_BEGIN", step.step_id, action=action, probe=probe, dry_run=dry_run)
-
-            # 1) checkpoint 已完成 -> 直接跳过，绝不重复执行
+            # 1) checkpoint 已完成 -> 直接跳过，绝不重复执行（槽位缺失也不得阻断续跑）
             if step.step_id in ctx.completed_steps:
+                self._emit(ctx, "STEP_BEGIN", step.step_id, action=step.action,
+                           probe=step.precondition_probe, dry_run=dry_run)
                 skipped_checkpoint += 1
                 self._emit(ctx, "SKIP_CHECKPOINT_DONE", step.step_id)
                 continue
+            action, probe, compensate, post_probe = self._resolve_step(step, ctx)
+            self._validate_probe_structure(probe)
+            self._validate_probe_structure(post_probe)
+            self._emit(ctx, "STEP_BEGIN", step.step_id, action=action, probe=probe, dry_run=dry_run)
 
             # 2) 前置探针：世界已达目标 -> 跳过执行（经典回执丢失恢复）
             # 注意：observe 异常与探针格式错误分开处理，ProbeError 不被吞掉
             pre_state = None
-            try:
-                pre_state = self.executor.observe()
-            except Exception as exc:  # noqa: BLE001 - 观察 I/O 失败按未达成处理并记录
-                self._emit(ctx, "PROBE_OBSERVE_ERROR", step.step_id, error=f"{type(exc).__name__}: {exc}")
-            already = self.evaluate_probe(probe, pre_state) if pre_state is not None else False
+            for _observe_try in range(2):
+                try:
+                    pre_state = self.executor.observe()
+                except Exception as exc:  # noqa: BLE001 - 观察 I/O 失败按未达成处理并记录
+                    self._emit(ctx, "PROBE_OBSERVE_ERROR", step.step_id, error=f"{type(exc).__name__}: {exc}")
+                    pre_state = None
+                if isinstance(pre_state, dict):
+                    break
+                pre_state = None
+            if probe is not None and pre_state is None:
+                failed_step = step.step_id
+                self._emit(ctx, "PROBE_UNAVAILABLE_STOP", step.step_id,
+                           reason="precondition_probe_unobservable")
+                break
+            already = self.evaluate_probe(probe, pre_state) if (probe is not None and pre_state is not None) else False
             if already:
                 skipped_probe += 1
                 self._record_done(step, ctx, value=self._probe_output_value(probe))
@@ -276,6 +317,8 @@ class IdempotentTransactionRunner:
             # 4) 执行 + 后置核验 + 重试前重新探针
             done = False
             res: dict[str, Any] = {}
+            step_pre_state = pre_state  # 固定为首次执行前状态，供默认后置核验做精确追加判定
+            uncertain_execution = False
             for attempt in range(1, step.max_attempts + 1):
                 try:
                     res = self._call_execute(action, step.step_id)
@@ -290,8 +333,13 @@ class IdempotentTransactionRunner:
                 except Exception as exc:  # noqa: BLE001
                     self._emit(ctx, "POST_PROBE_ERROR", step.step_id,
                                attempt=attempt, error=f"{type(exc).__name__}: {exc}")
+                if not isinstance(post_state, dict):
+                    if post_state is not None:
+                        self._emit(ctx, "POST_PROBE_ERROR", step.step_id, attempt=attempt,
+                                   error=f"invalid state type: {type(post_state).__name__}")
+                    post_state = None
                 post_ok = (
-                    self.check_postcondition(step, probe, action, post_probe, pre_state, post_state, res)
+                    self.check_postcondition(step, probe, action, post_probe, step_pre_state, post_state, res)
                     if post_state is not None else False
                 )
 
@@ -312,6 +360,7 @@ class IdempotentTransactionRunner:
                     # 若幂等前置探针已确认动作目标达成，即使显式 postcondition 尚未满足也绝不再执行一次
                     # 物理动作（防重复输入/重复发送）。
                     recovered = False
+                    observed_valid = False
                     for check_idx in range(1 + self.extra_probe_checks):
                         if self.retry_settle_s > 0:
                             time.sleep(self.retry_settle_s)
@@ -321,9 +370,12 @@ class IdempotentTransactionRunner:
                         except Exception as exc:  # noqa: BLE001
                             self._emit(ctx, "RETRY_PROBE_ERROR", step.step_id,
                                        attempt=attempt, error=f"{type(exc).__name__}: {exc}")
-                        if retry_state is None:
+                        if not isinstance(retry_state, dict):
+                            if retry_state is not None:
+                                self._emit(ctx, "RETRY_PROBE_ERROR", step.step_id, attempt=attempt,
+                                           error=f"invalid state type: {type(retry_state).__name__}")
                             continue
-                        pre_state = retry_state
+                        observed_valid = True
                         retry_ok = False
                         if post_probe is not None and self.evaluate_probe(post_probe, retry_state):
                             retry_ok = True
@@ -331,7 +383,7 @@ class IdempotentTransactionRunner:
                             retry_ok = True
                         if not retry_ok and post_probe is None and probe is None:
                             retry_ok = self.check_postcondition(
-                                step, probe, action, post_probe, pre_state, retry_state, res
+                                step, probe, action, post_probe, step_pre_state, retry_state, res
                             )
                         if retry_ok:
                             done = True
@@ -343,11 +395,22 @@ class IdempotentTransactionRunner:
                             break
                     if recovered:
                         break
+                    if not observed_valid:
+                        uncertain_execution = True
+                        self._emit(ctx, "POST_PROBE_UNAVAILABLE_STOP", step.step_id,
+                                   attempt=attempt, reason="no_valid_state_after_execute")
+                        break
+                elif post_state is None:
+                    uncertain_execution = True
 
             if not done:
                 failed_step = step.step_id
+                if uncertain_execution:
+                    uncertain_failed_step = step.step_id
                 self._emit(ctx, "FAILED_STOPPED", step.step_id,
-                           max_attempts=step.max_attempts, reason="postcondition_never_matched")
+                           max_attempts=step.max_attempts,
+                           reason=("post_probe_unavailable" if uncertain_execution
+                                   else "postcondition_never_matched"))
                 break
 
             # 5) 步骤完成：记录输出与 checkpoint 回调
@@ -382,6 +445,9 @@ class IdempotentTransactionRunner:
             else:
                 # 未做补偿回滚：所有本次实际执行且未撤销的步骤都保持生效，需人工核对
                 manual_reason = [p.step_id for p in executed_this_run]
+            if uncertain_failed_step and uncertain_failed_step not in manual_reason:
+                # 动作已发出但后置状态不可观测，副作用是否生效未知，禁止假定未执行
+                manual_reason.append(uncertain_failed_step)
             if manual_reason:
                 partial_manual_review = True
                 self._emit(ctx, "MANUAL_REVIEW_REQUIRED", failed_step,
@@ -447,6 +513,8 @@ class IdempotentExecutorWrapper:
         self.dedupe_window_ms = float(dedupe_window_ms)
         self.cache_failures = bool(cache_failures)
         self._cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._lock = threading.RLock()
+        self._inflight: set[str] = set()
         self.dedupe_hits = 0
         self.physical_calls = 0
 
@@ -462,19 +530,26 @@ class IdempotentExecutorWrapper:
         idempotency_key: Optional[str] = None,
     ) -> dict[str, Any]:
         key = idempotency_key or make_idempotency_key(task_id, step_id, action)
-        now = time.monotonic()
-        cached = self._cache.get(key)
-        if cached is not None and self.dedupe_window_ms > 0:
-            ts, result = cached
-            if (now - ts) * 1000.0 <= self.dedupe_window_ms:
-                self.dedupe_hits += 1
+        with self._lock:
+            if key in self._inflight:
+                return {"ok": False, "error": "reentrant_duplicate_blocked", "outputs": {}}
+            now = time.monotonic()
+            cached = self._cache.get(key)
+            if cached is not None and self.dedupe_window_ms > 0:
+                ts, result = cached
+                if (now - ts) * 1000.0 <= self.dedupe_window_ms:
+                    self.dedupe_hits += 1
+                    return copy.deepcopy(result)
+                self._cache.pop(key, None)
+            self._inflight.add(key)
+            try:
+                result = self.executor.execute(copy.deepcopy(action))
+                self.physical_calls += 1
+                if self.cache_failures or (isinstance(result, dict) and result.get("ok")):
+                    self._cache[key] = (time.monotonic(), copy.deepcopy(result))
                 return copy.deepcopy(result)
-            self._cache.pop(key, None)
-        result = self.executor.execute(copy.deepcopy(action))
-        self.physical_calls += 1
-        if self.cache_failures or (isinstance(result, dict) and result.get("ok")):
-            self._cache[key] = (now, copy.deepcopy(result))
-        return copy.deepcopy(result)
+            finally:
+                self._inflight.discard(key)
 
     def key_for(self, task_id: str, step_id: str, action: dict[str, Any]) -> MemoKey:
         return MemoKey.from_action(task_id, step_id, action)
