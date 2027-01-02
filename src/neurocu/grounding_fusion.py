@@ -19,7 +19,10 @@ _UNKNOWN_SOURCE_WEIGHT = 0.6
 def _finite_float(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    v = float(value)
+    try:
+        v = float(value)
+    except (OverflowError, TypeError, ValueError):
+        return None
     return v if math.isfinite(v) else None
 
 
@@ -302,10 +305,16 @@ def fuse_candidates(
     top_score = top["support"]
     second_score = second["support"] if second is not None else 0.0
 
+    far_rival = None
+    for _cand_cl in clusters[1:]:
+        if box_iou(top_box, _cand_cl["consensus_box"]) < 0.1:
+            if far_rival is None or _cand_cl["support"] > far_rival["support"]:
+                far_rival = _cand_cl
+    _conflict_ref = far_rival if far_rival is not None else second
     if (
-        second is not None
-        and (top_score - second_score) < max(0.05, top_score * conflict_margin_ratio)
-        and box_iou(top_box, second["consensus_box"]) < 0.1
+        _conflict_ref is not None
+        and (top_score - _conflict_ref["support"]) < max(0.05, top_score * conflict_margin_ratio)
+        and box_iou(top_box, _conflict_ref["consensus_box"]) < 0.1
     ):
         decision = "abstain_conflict"
         abstain = True
@@ -319,10 +328,10 @@ def fuse_candidates(
     return {
         "decision": decision,
         "abstain": abstain,
-        "box": top_box,
-        "center": (top_box[0] + top_box[2] // 2, top_box[1] + top_box[3] // 2),
+        "box": None if abstain else top_box,
+        "center": None if abstain else (top_box[0] + top_box[2] // 2, top_box[1] + top_box[3] // 2),
         "score": round(top_score, 4),
-        "sources": top["sources"],
+        "sources": [] if abstain else top["sources"],
         "source_count": len(top["sources"]),
         "support_count": top["member_count"],
         "cluster_count": len(clusters),

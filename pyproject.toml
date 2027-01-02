@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "neurocu"
-version = "0.9.37"
+version = "0.9.38"
 description = "NeuroCU (神枢): Biomimetic computer-use runtime for Windows with foveal vision, proprioceptive UIA fast path, corollary discharge, skill chunks and evidence-gated safety"
 readme = "README.md"
 requires-python = ">=3.10"

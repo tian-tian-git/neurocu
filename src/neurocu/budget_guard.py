@@ -387,8 +387,19 @@ class BudgetGuard:
     # ------------------------------------------------------------------
     def _now(self, now_s: float | None = None) -> float:
         if now_s is not None:
-            return float(now_s)
-        return float(self._clock())
+            if isinstance(now_s, bool):
+                raise ValueError("now_s must be a finite number, not bool")
+            try:
+                v = float(now_s)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(f"now_s is not a finite number: {now_s!r}") from exc
+            if not math.isfinite(v):
+                raise ValueError("now_s must be finite (no NaN/Inf)")
+            return v
+        v = float(self._clock())
+        if not math.isfinite(v):
+            raise ValueError("clock returned non-finite now")
+        return v
 
     def _cleanup(self, now: float, keep_id: str | None = None) -> bool:
         dirty = False
@@ -704,9 +715,13 @@ class BudgetGuard:
         except BaseException:
             self.release(rid, reason="exception_in_track")
             raise
-        handle["commit_result"] = self.commit(
-            rid,
-            input_tokens=handle.get("input_tokens"),
-            output_tokens=handle.get("output_tokens"),
-            cost_cny=handle.get("cost_cny"),
-        )
+        try:
+            handle["commit_result"] = self.commit(
+                rid,
+                input_tokens=handle.get("input_tokens"),
+                output_tokens=handle.get("output_tokens"),
+                cost_cny=handle.get("cost_cny"),
+            )
+        except BaseException:
+            self.release(rid, reason="commit_error_in_track")
+            raise
