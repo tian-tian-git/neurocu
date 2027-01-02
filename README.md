@@ -617,7 +617,7 @@ python -m pytest tests -p no:cacheprovider
 python -B -m pytest tests -p no:cacheprovider
 ```
 
-最新干净目录全量实测最后一行原文：`4086 passed in 114.28s (0:01:54)`（0 failed、0 errors；不同机器与负载下耗时会自然波动，以你本地实际输出为准）。测试临时文件统一写入操作系统临时目录下的 `neurocu_pytest/`，不会写入源码目录；浏览器 CDP 测试需要本机在标准安装路径装有 Chrome 或 Edge（本次验证环境已具备）。
+最新干净目录全量实测最后一行原文：`4086 passed in 109.02s (0:01:49)`（0 failed、0 errors；不同机器与负载下耗时会自然波动，以你本地实际输出为准）。测试临时文件统一写入操作系统临时目录下的 `neurocu_pytest/`，不会写入源码目录；浏览器 CDP 测试需要本机在标准安装路径装有 Chrome 或 Edge（本次验证环境已具备）。
 
 > 桌面会话提示：`tests/test_proprio_drivers.py` 中 `TestRealIsolatedDesktop` 等少量集成测试需要**本机交互式桌面会话**来显示独立自测窗口，个别 CLI `dry-demo` 测试也会只读扫描当前前台窗口的 UIA 控件。请在本机正常桌面终端运行全量测试；在无头服务器、非交互远程会话或同时运行其他会抢占前台窗口的自动化程序时，这几项桌面集成测试可能超时或匹配不到目标控件（此时单独用 `python -m pytest tests --ignore=tests/test_proprio_drivers.py` 可先跑纯离线部分）。
 

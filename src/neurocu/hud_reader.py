@@ -8,6 +8,13 @@ import numpy as np
 __all__ = ["color_mask", "measure_bar_fill", "read_bars", "diff_bar_fills"]
 
 
+def _to_float(value: Any, message: str) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(message) from exc
+
+
 def _validate_target_color(target_color: Any) -> tuple[float, float, float]:
     if isinstance(target_color, (str, bytes)):
         raise ValueError("target_color must be a length-3 numeric sequence")
@@ -21,7 +28,7 @@ def _validate_target_color(target_color: Any) -> tuple[float, float, float]:
     for v in values:
         if isinstance(v, bool) or not isinstance(v, (int, float, np.integer, np.floating)):
             raise ValueError("target_color channels must be numeric")
-        fv = float(v)
+        fv = _to_float(v, "target_color channels must be numeric")
         if not math.isfinite(fv) or fv < 0.0 or fv > 255.0:
             raise ValueError("target_color channels must be in [0, 255]")
         out.append(fv)
@@ -36,8 +43,10 @@ def color_mask(roi: np.ndarray, target_color, color_tol: float = 35.0) -> np.nda
     h, w = arr.shape[0], arr.shape[1]
     if h < 1 or w < 1:
         raise ValueError("roi height and width must be >= 1")
+    if arr.dtype.kind not in ("b", "i", "u", "f"):
+        raise ValueError("roi must contain real numeric pixel values")
     tc = _validate_target_color(target_color)
-    tol = float(color_tol)
+    tol = _to_float(color_tol, "color_tol must be finite and >= 0")
     if not math.isfinite(tol) or tol < 0.0:
         raise ValueError("color_tol must be finite and >= 0")
     diff = np.max(
@@ -58,7 +67,7 @@ def measure_bar_fill(
     """Measure the filled fraction of a horizontal or bottom-up vertical bar."""
     if axis not in ("horizontal", "vertical"):
         raise ValueError("axis must be 'horizontal' or 'vertical'")
-    threshold = float(col_row_threshold)
+    threshold = _to_float(col_row_threshold, "col_row_threshold must be in (0, 1]")
     if not (0.0 < threshold <= 1.0):
         raise ValueError("col_row_threshold must be in (0, 1]")
 
@@ -111,6 +120,8 @@ def read_bars(
     arr = np.asarray(frame)
     if arr.ndim != 3 or arr.shape[2] not in (3, 4):
         raise ValueError("frame must have shape (H, W, 3) or (H, W, 4)")
+    if arr.dtype.kind not in ("b", "i", "u", "f"):
+        raise ValueError("frame must contain real numeric pixel values")
     height, width = int(arr.shape[0]), int(arr.shape[1])
     results: list[dict] = []
 
@@ -176,10 +187,13 @@ def read_bars(
             })
             continue
 
+        bar_color = b.get("color")
+        if bar_color is None or (not isinstance(bar_color, np.ndarray) and not bar_color):
+            bar_color = default_color
         roi = arr[iy0:iy1, ix0:ix1]
         m = measure_bar_fill(
             roi,
-            target_color=b.get("color") or default_color,
+            target_color=bar_color,
             color_tol=color_tol,
             axis=b.get("axis", "horizontal"),
         )
@@ -208,7 +222,7 @@ def diff_bar_fills(
     only at their FIRST occurrence. Output order follows first appearance in
     ``prev_fills``. Names unique to either side are ignored.
     """
-    thresh = float(threshold)
+    thresh = _to_float(threshold, "threshold must be finite and >= 0")
     if not math.isfinite(thresh) or thresh < 0.0:
         raise ValueError("threshold must be finite and >= 0")
 
@@ -234,10 +248,12 @@ def diff_bar_fills(
         after_raw = nxt.get("fill_ratio")
         if before_raw is None or after_raw is None:
             continue
-        before = float(before_raw)
-        after = float(after_raw)
+        before = _to_float(before_raw, "fill_ratio must be numeric")
+        after = _to_float(after_raw, "fill_ratio must be numeric")
+        if not math.isfinite(before) or not math.isfinite(after):
+            continue
         delta = after - before
-        if abs(delta) + 1e-12 >= thresh:
+        if abs(delta) > 1e-12 and abs(delta) + 1e-12 >= thresh:
             changes.append({
                 "name": name,
                 "before": round(before, 4),

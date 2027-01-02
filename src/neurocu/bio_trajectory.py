@@ -40,6 +40,8 @@ __all__ = [
     "resample",
 ]
 
+_MAX_POINTS = 100_000
+
 
 @dataclass(frozen=True)
 class TrajectoryConfig:
@@ -180,6 +182,43 @@ def _resolve_config(config: Optional[TrajectoryConfig]) -> TrajectoryConfig:
     return cfg
 
 
+def _fitts_id_bits(distance: float, width: float) -> float:
+    if distance <= 0.0:
+        return 0.0
+    ratio = distance / width
+    if math.isfinite(ratio):
+        return math.log2(ratio + 1.0)
+    return math.log2(distance) - math.log2(width)
+
+
+def _bounded_interval_count(duration_s: float, step_s: float, label: str) -> int:
+    raw_steps = duration_s / step_s
+    if not math.isfinite(raw_steps) or raw_steps > _MAX_POINTS:
+        raise ValueError(f"{label} requests too many trajectory points (limit {_MAX_POINTS})")
+    steps = int(math.ceil(raw_steps))
+    if steps >= _MAX_POINTS:
+        raise ValueError(f"{label} requests too many trajectory points (limit {_MAX_POINTS})")
+    return max(2, steps)
+
+
+def _strict_timestamps(duration_s: float, intervals: int) -> tuple[float, ...]:
+    raw = []
+    for i in range(intervals):
+        product = duration_s * i
+        if math.isfinite(product):
+            raw.append(product / intervals)
+        else:
+            raw.append(duration_s * (i / intervals))
+    raw.append(duration_s)
+    out = [raw[0]]
+    for t in raw[1:]:
+        if t > out[-1]:
+            out.append(t)
+    if out[-1] != duration_s:
+        out[-1] = duration_s
+    return tuple(out)
+
+
 def movement_duration_s(
     distance: float,
     width: float,
@@ -203,7 +242,7 @@ def movement_duration_s(
         raise ValueError(f"width must be > 0, got {width!r}")
     if distance == 0:
         return float(cfg.min_duration_s)
-    fitts_id = math.log2(distance / width + 1.0)
+    fitts_id = _fitts_id_bits(distance, width)
     raw_t = cfg.a_s + cfg.b_s_per_bit * fitts_id
     return float(min(max(raw_t, cfg.min_duration_s), cfg.max_duration_s))
 
@@ -330,11 +369,11 @@ def sample_trajectory(
     dx, dy = gx - sx, gy - sy
     dist = math.hypot(dx, dy)
     duration_s = movement_duration_s(dist, width, cfg)
-    fitts_id = math.log2(dist / width + 1.0) if dist > 0.0 else 0.0
+    fitts_id = _fitts_id_bits(dist, width) if dist > 0.0 else 0.0
 
-    n = max(2, int(math.ceil(duration_s / cfg.dt_s))) + 1
-    last_idx = n - 1
-    timestamps = tuple(duration_s * i / last_idx for i in range(last_idx)) + (duration_s,)
+    intervals = _bounded_interval_count(duration_s, cfg.dt_s, "dt_s")
+    timestamps = _strict_timestamps(duration_s, intervals)
+    n = len(timestamps)
 
     if dist == 0.0:
         points = tuple((sx, sy) for _ in range(n))
@@ -402,9 +441,38 @@ def resample(result: TrajectoryResult, target_dt_s: float) -> TrajectoryResult:
     """
     if not _is_finite_number(target_dt_s) or target_dt_s <= 0:
         raise ValueError(f"target_dt_s must be finite and > 0, got {target_dt_s!r}")
-    duration = float(result.duration_s)
+    if not isinstance(result, TrajectoryResult):
+        raise ValueError(f"result must be a TrajectoryResult, got {type(result).__name__}")
+    try:
+        duration = float(result.duration_s)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"result.duration_s must be finite and > 0, got {result.duration_s!r}") from exc
+    if not math.isfinite(duration) or duration <= 0.0:
+        raise ValueError(f"result.duration_s must be finite and > 0, got {result.duration_s!r}")
     src_t = result.timestamps_s
     src_p = result.points
+    try:
+        n_ts = len(src_t)
+        n_pts = len(src_p)
+    except TypeError as exc:
+        raise ValueError("result points/timestamps must be sequences") from exc
+    if n_pts < 2 or n_ts != n_pts:
+        raise ValueError(
+            f"result must have at least 2 points and equal-length timestamps, got {n_pts} points and {n_ts} timestamps"
+        )
+    for i in range(n_ts):
+        if not _is_finite_number(src_t[i]):
+            raise ValueError(f"result.timestamps_s[{i}] must be finite, got {src_t[i]!r}")
+        if i > 0 and not (src_t[i] > src_t[i - 1]):
+            raise ValueError("result.timestamps_s must be strictly increasing")
+    for i in range(n_pts):
+        pt = src_p[i]
+        try:
+            plen = len(pt)
+        except TypeError as exc:
+            raise ValueError(f"result.points[{i}] must be a pair of finite numbers") from exc
+        if plen != 2 or not (_is_finite_number(pt[0]) and _is_finite_number(pt[1])):
+            raise ValueError(f"result.points[{i}] must be a pair of finite numbers")
     first_p = src_p[0]
     last_p = src_p[-1]
 
@@ -438,9 +506,8 @@ def resample(result: TrajectoryResult, target_dt_s: float) -> TrajectoryResult:
             path_length=path_length,
         )
 
-    m = max(2, int(math.ceil(duration / target_dt_s))) + 1
-    last_idx = m - 1
-    ts = [duration * i / last_idx for i in range(last_idx)] + [duration]
+    last_idx = _bounded_interval_count(duration, target_dt_s, "target_dt_s")
+    ts = list(_strict_timestamps(duration, last_idx))
     ts[0] = 0.0
 
     out_pts = []
