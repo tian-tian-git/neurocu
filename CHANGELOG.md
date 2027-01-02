@@ -1,45 +1,22 @@
 # Changelog
 
+## [0.9.46] - 2027-01-02 — 真实使用反馈闭环修复（长文 prompt 投递 / UIA 模型回读 / DPI / Electron 环境 / 后台抓屏）
+
+### Fixed
+- **Electron 宿主环境启动秒退**（新增 `src/neurocu/process_launch.py`）：`clean_electron_env` 大小写不敏感清理 `ELECTRON_RUN_AS_NODE` 与 `ELECTRON_*` 变量（支持 `keep`/`extra_env`，不改原字典），`launch_process` / `launch_electron_app` 在 Popen 前统一净化子进程环境并开启 DPI 感知；提供 `restart_client_for_hwnd`（仅终止目标窗口所属 PID，先取 exe 路径，拒绝自身/关键 PID）。
+- **200% 缩放下坐标差 2 倍点偏**（新增 `src/neurocu/dpi.py`）：统一 `ensure_dpi_awareness`（SetProcessDpiAwarenessContext(-4) → shcore SetProcessDpiAwareness(2) → SetProcessDPIAware 回退，兼容已设置 E_ACCESSDENIED）与 `physical_window_rect`（Per-Monitor V2 线程上下文包裹 GetWindowRect）；包导入、UIA 本体感觉、屏幕抓屏与 Win32 输入驱动统一接入。
+- **Electron UIA 假死 / Select model 标签丢失**（`src/neurocu/proprio/uia_win.py`）：`UIAProprioceptor` 新增 `find_label`、`verify_label`（复用 STA worker 硬超时与退役换 worker）与 `select_model`（下拉激活→限时找选项→点击后强制新鲜 UIA 树回读标签，绝不复用点击前快照；连续失败达到阈值调用 `restart_callback` 或显式 `allow_client_restart` 重启对应客户端）。
+- **WBCN `prompt_not_in_box_after_channels`**（`src/neurocu/drivers/adaptive_input.py`）：修复 WM_CHAR 剥离换行后回读期望未同步剥离导致必判失败、contenteditable `\ufeff`/`\u200b` 干扰精确比对、异步 React 更新单次立即回读误判、通道 A 部分写入后通道 B 整段重打重复拼接；Electron `chat_mode` 自动优先 WM_CHAR 保持 React 状态同步；新增 `send_prompt`（别名 `dispatch_prompt`）闭环：写后复核查框内仍含 prompt 再按 Enter，并核验框已清空（残留非空且未提供确认回调时不冒充清空）/外部回调确认后才返回 `sent=True`。
+
+- **后台/遮挡窗口抓屏空白与卡死回退**（`src/neurocu/vision/screen_capture.py`）：针对后台标签截图空白与窗口截图兼容性问题补强抓屏回退路径，配合统一物理像素 DPI 口径减少取图偏移。
+
+### Verification
+- 离线全量 pytest：**4425 passed in 113.70s (0:01:53)**（0 failed、0 errors）；官方隐私扫描 `scripts/release_privacy_scan.py` 通过（0 hits、0 违规媒体）。
+
 ## [0.9.45] - 2027-01-02 — R16 叠层与认知桥接对抗红队加固
 
 ### Security / Fixed
-- **R16 叠层与桥接红队修复**：针对 `hud_overlay.py` 与 `hud_bridge.py` 在极端脉冲周期数值、快速启停代际竞态、恶意对象脱敏边界与异常透传方面挖出的漏洞进行最小增量加固（详细 POC 与根因记录见红队任务摘要；共 [build-system]
-requires = ["setuptools>=68", "wheel"]
-build-backend = "setuptools.build_meta"
-
-[project]
-name = "neurocu"
-version = "0.9.44"
-description = "NeuroCU (神枢): Biomimetic computer-use runtime for Windows with foveal vision, proprioceptive UIA fast path, corollary discharge, skill chunks and evidence-gated safety"
-readme = "README.md"
-requires-python = ">=3.10"
-license = {text = "Apache-2.0"}
-authors = [{name = "NeuroCU Contributors"}]
-dependencies = [
-  "numpy>=1.24",
-  "Pillow>=9.5",
-]
-
-[project.optional-dependencies]
-win = ["pywin32>=306"]
-cv = ["opencv-python-headless>=4.8"]
-dev = ["pytest>=7.4"]
-bench = ["matplotlib>=3.7"]
-all = ["pywin32>=306", "opencv-python-headless>=4.8", "pytest>=7.4", "matplotlib>=3.7"]
-
-[project.scripts]
-neurocu = "neurocu.cli:main"
-
-[tool.setuptools.packages.find]
-where = ["src"]
-
-[tool.setuptools.package-data]
-neurocu = ["**/*.ps1", "**/py.typed"]
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-addopts = "-q"
- 项 POC 回归修后 VULN=0）。
+- **R16 叠层与桥接红队修复**：针对 `hud_overlay.py` 与 `hud_bridge.py` 在极端脉冲周期数值、快速启停代际竞态、恶意对象脱敏边界与异常透传方面挖出的漏洞进行最小增量加固（详细 POC 与根因记录见红队任务摘要；共 24 项 POC 回归修后 VULN=0）。
 - 补丁通过防老洞回退门禁：原有测试 0 删改断言、不减少通过数，新增独立回归测试 0 个文件。
 
 ### Verification

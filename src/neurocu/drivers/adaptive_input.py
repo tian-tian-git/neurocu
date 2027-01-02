@@ -91,7 +91,24 @@ _u32.GetWindowRect.argtypes = [wt.HWND, ctypes.c_void_p]
 
 
 def _norm_lines(s: str) -> str:
-    return str(s or "").replace("\r\n", "\n").replace("\r", "\n")
+    # Chromium/Electron contenteditable 常在正文两侧注入 BOM(ZWNBSP)/零宽空格，回读比对需剥离。
+    return (
+        str(s or "").replace("\r\n", "\n").replace("\r", "\n")
+        .replace("\ufeff", "").replace("\u200b", "")
+    )
+
+
+def _collapse_ws(s: str) -> str:
+    return " ".join(_norm_lines(s).split())
+
+
+def _text_matches_prompt(cur: Optional[str], expected: str) -> bool:
+    if cur is None:
+        return False
+    if _norm_lines(cur) == _norm_lines(expected):
+        return True
+    # chat_mode 下 text_guard 会把换行替换为空格，允许空白折叠后相等
+    return _collapse_ws(cur) == _collapse_ws(expected)
 
 
 def _is_placeholder_text(text: Optional[str]) -> bool:
@@ -153,6 +170,8 @@ class AdaptiveInputDriver(Driver):
         uia_timeout_s: float = 3.0,
         char_delay_s: float = 0.004,
         verify_timeout_s: float = 0.0,
+        readback_timeout_s: float = 0.35,
+        readback_poll_interval_s: float = 0.05,
     ) -> None:
         self.allow_real_input = bool(allow_real_input)
         self.allowed_title_prefixes = tuple(str(p) for p in (allowed_title_prefixes or ()) if str(p))
@@ -161,6 +180,10 @@ class AdaptiveInputDriver(Driver):
         self.text_guard = text_guard if text_guard is not None else TextEditGuard()
         self.uia_timeout_s = float(uia_timeout_s)
         self.char_delay_s = max(0.0, float(char_delay_s))
+        # 内置回读有界轮询窗口：Electron 渲染进程异步消费 SetValue/WM_CHAR 需要短暂落盘时间，
+        # 单次立即回读容易把「正在写入」误判为失败并触发多余通道叠加。
+        self.readback_timeout_s = max(0.0, float(readback_timeout_s))
+        self.readback_poll_interval_s = max(0.005, float(readback_poll_interval_s))
         # 动作后反馈潜伏期窗口（秒）：>0 时在窗口内轮询 verify_fn，避免 Electron React 异步渲染未完成就提前降级导致二次点击/重复输入；
         # 默认 0.0 保持即时单发语义（完全向后兼容）。
         self.verify_timeout_s = max(0.0, float(verify_timeout_s))
@@ -770,15 +793,30 @@ class AdaptiveInputDriver(Driver):
                     time.sleep(min(0.1, max(0.0, deadline - time.perf_counter())))
             if expected_local is None:
                 return False
-            cur = self._read_text_best(target, edit_hwnd, main_hwnd)
-            if cur is None:
-                return False
             exp = expected_local
-            return _norm_lines(cur) == _norm_lines(exp)
+            deadline = time.perf_counter() + self.readback_timeout_s
+            while True:
+                cur = self._read_text_best(target, edit_hwnd, main_hwnd)
+                if cur is not None and _norm_lines(cur) == _norm_lines(exp):
+                    return True
+                remaining = deadline - time.perf_counter()
+                if remaining <= 0:
+                    return False
+                time.sleep(min(self.readback_poll_interval_s, remaining))
+
+        wm_hwnd = self._find_target_hwnd_for_wm(int(main_hwnd), target, edit_hwnd)
+        effective_prefer_wm_char = bool(prefer_wm_char)
+        if not effective_prefer_wm_char and chat_mode and wm_hwnd:
+            try:
+                effective_prefer_wm_char = (
+                    self._class_name(wm_hwnd) == "Chrome_RenderWidgetHostHWND"
+                )
+            except Exception:
+                pass
 
         # 通道 A：UIA ValuePattern.SetValue（append 必须已知 old 才能算 old+new，未知则跳过 A 交 B；
         # prefer_wm_char=True 用于 React/Vue 受控聊天输入框：SetValue 只改 DOM 不触发 input/change 事件会导致发送按钮状态不同步）
-        if prefer_wm_char:
+        if effective_prefer_wm_char:
             attempts.append({"channel": "UIA_Value_SetValue", "skipped": True, "dispatched": False, "verified": False,
                              "reason": "prefer_wm_char_for_framework_state_sync", "elapsed_ms": 0.0})
         elif target is not None and not (mode == "append" and old_text is None):
@@ -805,21 +843,29 @@ class AdaptiveInputDriver(Driver):
                              "reason": "append_old_unreadable_use_wm_char_end_selection", "elapsed_ms": 0.0})
 
         # 通道 B：WM_CHAR（聚焦 + EM_SETSEL 到末尾/选区后逐字 WM_CHAR，换行过滤）
-        wm_hwnd = self._find_target_hwnd_for_wm(int(main_hwnd), target, edit_hwnd)
         if wm_hwnd:
             self._guard_dest(int(wm_hwnd), "wm_target_hwnd")
             t0 = time.perf_counter()
             # 以通道 B 前的最新读值作为追加基线（防通道 A 部分写入后重复拼接）
             base_b = self._read_text_best(target, edit_hwnd, main_hwnd) if mode == "append" else old_text
             if mode == "append" and base_b is not None:
-                eff_b = eff_new
-                exp_local_b = base_b + eff_b
+                if expected_full.startswith(base_b) and len(base_b) > len(old_text or ""):
+                    # 通道 A 部分写入且未过验证：只补未写入的后缀，避免整段重打造成重复文本
+                    eff_b = expected_full[len(base_b):]
+                else:
+                    eff_b = eff_new
             elif mode == "append" and base_b is None:
                 eff_b = eff_new
-                exp_local_b = None  # 未知基线且未提供 verify_fn 时不盲报成功
             else:
                 eff_b = eff_new
-                exp_local_b = eff_b
+            # WM_CHAR 安全剥离本次键入文本中的换行防误发：内置回读期望也必须同步剔除这部分换行，
+            # 否则多行非 chat prompt 会 100% 回读不符并落入 all_channels_failed_verified。
+            if mode == "append" and base_b is not None:
+                exp_local_b: Optional[str] = base_b + str(eff_b).replace("\r", "").replace("\n", "")
+            elif mode == "append":
+                exp_local_b = None  # 未知基线且未提供 verify_fn 时不盲报成功
+            else:
+                exp_local_b = str(eff_b).replace("\r", "").replace("\n", "")
             focus_xy = None
             if target is not None and getattr(target, "bbox", None) is not None:
                 bb = target.bbox
@@ -860,6 +906,119 @@ class AdaptiveInputDriver(Driver):
         return self._build_result(act, "failed", "failed", started,
                                   "all_channels_failed_verified", attempts, False,
                                   evidence=EvidenceLevel.L1_DISPATCHED)
+
+    def send_prompt(
+        self,
+        main_hwnd: int,
+        text: str,
+        *,
+        target_el: Optional[Any] = None,
+        edit_hwnd: Optional[int] = None,
+        client: Optional[str] = None,
+        model: Optional[str] = None,
+        mode: str = "replace",
+        chat_mode: bool = True,
+        prefer_wm_char: bool = True,
+        confirm_overwrite: bool = False,
+        submit: bool = True,
+        verify_submit: bool = True,
+        submit_timeout_s: float = 3.0,
+        submit_verify_fn: Optional[Callable[[], bool]] = None,
+    ) -> dict[str, Any]:
+        """面向聊天客户端的 prompt 写入→发送前回读→提交→发送后核验闭环。
+
+        针对多通道写入后 `prompt_not_in_box_after_channels` 或 React 未同步导致的假成功：
+        - 默认 prefer_wm_char=True（Electron/React 受控输入框优先走能触发真实 DOM 输入的通道）；
+        - 回车前强制再次确认 prompt 仍在输入框内（防 React 异步回滚后立即盲发 Enter）；
+        - 回车后验证输入框已清空/提交状态变更；只有核验通过才返回 sent=True。
+        非白名单窗口标题仍由底层守卫抛 PermissionError（fail-closed）。
+        """
+        text = str(text or "")
+        base: dict[str, Any] = {
+            "client": client, "model": model, "sent": False,
+            "verified": False, "info": "", "text_len": len(text),
+        }
+        r = self.set_text(
+            main_hwnd, text, mode=mode, target_el=target_el, edit_hwnd=edit_hwnd,
+            confirm_overwrite=confirm_overwrite, chat_mode=chat_mode,
+            prefer_wm_char=prefer_wm_char,
+        )
+        base["verdict"] = r.verdict
+        base["detail"] = r.detail[:600]
+        base["attempts"] = list(getattr(r, "attempts", []) or [])
+        if r.verdict == "dry_run":
+            base["info"] = "dry_run"
+            return base
+        if not bool(getattr(r, "verified", False)):
+            # 若文本实际已在框内（例如外部并发写入）也只在严格匹配时承认，否则如实报未写入
+            base["info"] = "prompt_not_in_box_after_channels"
+            return base
+
+        read_target = (
+            target_el if target_el is not None
+            else self._resolve_target(int(main_hwnd), None, int(edit_hwnd or 0) or None)
+        )
+        wm_target = int(edit_hwnd or 0) or self._find_target_hwnd_for_wm(
+            int(main_hwnd), read_target, edit_hwnd
+        )
+        pre_deadline = time.perf_counter() + self.readback_timeout_s
+        while True:
+            cur = self._read_text_best(read_target, int(edit_hwnd or 0) or None, int(main_hwnd))
+            if _text_matches_prompt(cur, text):
+                break
+            remaining = pre_deadline - time.perf_counter()
+            if remaining <= 0:
+                base["info"] = "prompt_not_in_box_before_submit"
+                return base
+            time.sleep(min(self.readback_poll_interval_s, remaining))
+
+        if not submit:
+            base.update({"sent": True, "verified": True, "info": "prompt_in_box_verified"})
+            return base
+
+        se = self.press_enter(
+            int(main_hwnd), target_hwnd=int(wm_target or 0) or None
+        )
+        base["submit_enter"] = {"dispatch_ok": bool(se.meta.get("dispatch_ok"))}
+        if not se.meta.get("dispatch_ok"):
+            base["info"] = "submit_enter_dispatch_failed"
+            return base
+
+        if not verify_submit:
+            base.update({"sent": True, "verified": True, "info": "submitted_dispatch_only"})
+            return base
+
+        sub_deadline = time.perf_counter() + max(0.05, float(submit_timeout_s))
+        last_cur: Optional[str] = ""
+        while True:
+            if submit_verify_fn is not None:
+                try:
+                    if bool(submit_verify_fn()):
+                        base.update({"sent": True, "verified": True, "info": "prompt_sent_verified_by_callback"})
+                        return base
+                except Exception:
+                    pass
+            else:
+                last_cur = self._read_text_best(
+                    read_target, int(edit_hwnd or 0) or None, int(main_hwnd)
+                )
+                # 必须确认框已清空（而非仅内容变化）才认定发送成功；部分残留按未核验处理。
+                if last_cur is not None and _collapse_ws(last_cur) == "":
+                    base.update({"sent": True, "verified": True, "info": "prompt_sent_and_box_cleared"})
+                    return base
+            remaining = sub_deadline - time.perf_counter()
+            if remaining <= 0:
+                break
+            time.sleep(min(self.readback_poll_interval_s, remaining))
+
+        base["info"] = (
+            "prompt_still_in_box_after_submit"
+            if (last_cur is not None and _text_matches_prompt(last_cur, text))
+            else "prompt_submit_unverified"
+        )
+        return base
+
+    dispatch_prompt = send_prompt
 
     # ------------------------------------------------------------------ 点击接口
 

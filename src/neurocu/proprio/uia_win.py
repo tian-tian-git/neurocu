@@ -13,9 +13,10 @@ import queue
 import threading
 import time
 import uuid
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 from neurocu.contracts import BBox, UIElement
+from neurocu.dpi import ensure_dpi_awareness
 
 _user32 = ctypes.windll.user32
 _ole32 = ctypes.windll.ole32
@@ -197,16 +198,7 @@ _TIMEOUT = object()
 
 
 def _ensure_dpi_awareness() -> None:
-    ok = False
-    try:
-        ok = bool(_user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)))
-    except Exception:
-        ok = False
-    if not ok:
-        try:
-            _user32.SetProcessDPIAware()
-        except Exception:
-            pass
+    ensure_dpi_awareness()
 
 
 def _vtable_method(obj_addr: int, slot: int, restype: Any, *argtypes: Any) -> Any:
@@ -756,7 +748,13 @@ class _UiaWorker:
 class UIAProprioceptor:
     """UIA 本体感觉扫描器（默认纯 ctypes COM + 独立 STA 线程 + 硬超时）。"""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        model_select_failure_threshold: int = 3,
+        restart_callback: Optional[Callable[[int], Any]] = None,
+        allow_client_restart: bool = False,
+    ) -> None:
         _ensure_dpi_awareness()
         self._worker_lock = threading.Lock()
         self._worker: _UiaWorker | None = None
@@ -764,6 +762,12 @@ class UIAProprioceptor:
         self.last_scan_ms = 0.0
         self.last_timed_out = False
         self.last_error = ""
+        # 模型选择/标签回读连续失败计数：达到阈值后通过回调（或显式 allow_client_restart）重启对应客户端。
+        self.model_select_failure_threshold = max(1, int(model_select_failure_threshold))
+        self.restart_callback = restart_callback
+        self.allow_client_restart = bool(allow_client_restart)
+        self.consecutive_model_failures = 0
+        self.last_model_select: dict[str, Any] = {}
 
     def _ensure_worker_locked(self) -> _UiaWorker:
         if self._worker is None:
@@ -892,3 +896,228 @@ class UIAProprioceptor:
             )
         except Exception:  # noqa: BLE001
             return None
+
+    # ---------------------------------------------------------------- 模型选择 / 标签回读闭环
+
+    @staticmethod
+    def find_label(
+        elements: Any,
+        label: str,
+        *,
+        control_types: Optional[tuple[str, ...]] = None,
+    ) -> Optional[UIElement]:
+        """在 UIA 元素列表中定位可见且可用的标签/自动化 ID（大小写与空白归一化）。"""
+        want = " ".join(str(label or "").split()).casefold()
+        if not want:
+            return None
+        fallback: Optional[UIElement] = None
+        for el in elements or []:
+            if el is None:
+                continue
+            if control_types and str(getattr(el, "control_type", "") or "") not in control_types:
+                continue
+            vals = (
+                " ".join(str(getattr(el, "name", "") or "").split()).casefold(),
+                " ".join(str(getattr(el, "automation_id", "") or "").split()).casefold(),
+            )
+            matched = False
+            for v in vals:
+                if not v:
+                    continue
+                if v == want:
+                    matched = True
+                    break
+                if v.startswith(want) and len(v) > len(want) and not v[len(want)].isalnum():
+                    matched = True
+                    break
+            if not matched:
+                continue
+            if bool(getattr(el, "is_enabled", True)) and not bool(getattr(el, "is_offscreen", False)):
+                return el
+            if fallback is None:
+                fallback = el
+        return fallback
+
+    def verify_label(
+        self,
+        label: str,
+        hwnd: Optional[int] = None,
+        *,
+        timeout_s: float = 2.0,
+        control_types: Optional[tuple[str, ...]] = None,
+    ) -> bool:
+        """带硬超时保护的 UIA 标签回读校验（用于选择模型前后确认标签真实存在）。"""
+        try:
+            els, target_hwnd = self.scan(hwnd=hwnd, max_nodes=2000, timeout_s=float(timeout_s))
+        except Exception:  # noqa: BLE001
+            return False
+        if self.last_timed_out:
+            return False
+        el = self.find_label(els, label, control_types=control_types)
+        if el is None:
+            return False
+        if "Value" in tuple(getattr(el, "patterns", ()) or ()):
+            val = self.read_value(el, hwnd_hint=int(target_hwnd or 0), timeout_s=min(float(timeout_s), 1.5))
+            if isinstance(val, str) and val:
+                want = " ".join(str(label).split()).casefold()
+                got = " ".join(val.split()).casefold()
+                return want in got
+        return True
+
+    def _activate_label_element(
+        self, el: UIElement, target_hwnd: int, timeout_s: float, click_fn: Optional[Callable[[Any], Any]]
+    ) -> tuple[bool, str]:
+        if click_fn is not None:
+            try:
+                res = click_fn(el)
+                return bool(res is not False), "click_fn"
+            except Exception as exc:  # noqa: BLE001
+                return False, f"click_fn:{type(exc).__name__}: {exc}"
+        ok, found, msg = self.invoke_control(
+            el, use_value=False, hwnd_hint=int(target_hwnd or 0), timeout_s=float(timeout_s)
+        )
+        return bool(ok and found), str(msg)
+
+    def select_model(
+        self,
+        model_label: str,
+        hwnd: Optional[int] = None,
+        *,
+        selector_label: str = "Select model",
+        timeout_s: float = 3.0,
+        readback_timeout_s: float = 3.0,
+        click_fn: Optional[Callable[[Any], Any]] = None,
+        restart_callback: Optional[Callable[[int], Any]] = None,
+    ) -> dict[str, Any]:
+        """选择模型并强制 UIA 回读标签校验；扫描带硬超时，连续失败达阈值重启对应客户端。
+
+        流程：
+        1. 超时保护扫描 UIA 树，定位 selector_label（如 "Select model"）并激活下拉；
+        2. 限时轮询定位 model_label 选项并激活；
+        3. 激活后必须重新扫描 UIA 树（绝不复用点击前快照）确认 model_label 标签存在；
+        4. 任一步失败累计 consecutive_model_failures，达到阈值后调用 restart_callback(hwnd)
+           （或显式 allow_client_restart=True 时内置按 PID 重启），重启成功后计数清零。
+        """
+        want_model = str(model_label or "").strip()
+        if not want_model:
+            raise ValueError("model_label must be non-empty")
+        want_selector = str(selector_label or "").strip()
+        t0 = time.perf_counter()
+        attempts: list[dict[str, Any]] = []
+        target_hwnd = int(hwnd or 0)
+
+        def _finish(ok: bool, reason: str, *, verified: bool = False) -> dict[str, Any]:
+            restarted = False
+            restart_attempted = False
+            if ok:
+                self.consecutive_model_failures = 0
+            else:
+                self.consecutive_model_failures += 1
+                if self.consecutive_model_failures >= self.model_select_failure_threshold:
+                    restart_attempted = True
+                    cb = restart_callback or self.restart_callback
+                    try:
+                        if cb is not None:
+                            restarted = cb(int(target_hwnd or 0)) is not False
+                        elif self.allow_client_restart and target_hwnd:
+                            from neurocu.process_launch import restart_client_for_hwnd
+                            restarted = bool(restart_client_for_hwnd(int(target_hwnd)))
+                    except Exception:  # noqa: BLE001
+                        restarted = False
+                    if restarted:
+                        self.consecutive_model_failures = 0
+            out = {
+                "ok": bool(ok),
+                "verified": bool(verified),
+                "model": want_model,
+                "reason": reason,
+                "info": reason,
+                "restarted": bool(restarted),
+                "restart_attempted": bool(restart_attempted),
+                "consecutive_failures": int(self.consecutive_model_failures),
+                "attempts": attempts,
+                "hwnd": int(target_hwnd or 0),
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+            }
+            self.last_model_select = out
+            return out
+
+        try:
+            els, scanned_hwnd = self.scan(hwnd=hwnd, max_nodes=2000, timeout_s=float(timeout_s))
+            target_hwnd = int(scanned_hwnd or target_hwnd or 0)
+        except Exception as exc:  # noqa: BLE001
+            attempts.append({"step": "initial_scan", "error": f"{type(exc).__name__}: {exc}"})
+            return _finish(False, "uia_scan_exception")
+        attempts.append({"step": "initial_scan", "count": len(els or []), "timed_out": bool(self.last_timed_out)})
+        if self.last_timed_out:
+            return _finish(False, "uia_scan_timeout")
+
+        selector = self.find_label(els, want_selector) if want_selector else None
+        if selector is not None:
+            ok_sel, msg_sel = self._activate_label_element(
+                selector, target_hwnd, float(timeout_s), click_fn
+            )
+            attempts.append({"step": "open_selector", "dispatched": ok_sel, "detail": msg_sel[:120]})
+            if not ok_sel:
+                return _finish(False, "selector_invoke_failed")
+
+            option = None
+            deadline = time.perf_counter() + max(0.05, float(timeout_s))
+            while True:
+                remaining = deadline - time.perf_counter()
+                if remaining <= 0:
+                    break
+                els_opt, scanned_hwnd = self.scan(
+                    hwnd=int(target_hwnd or 0) or None,
+                    max_nodes=2000,
+                    timeout_s=max(0.05, min(float(timeout_s), remaining)),
+                )
+                if scanned_hwnd:
+                    target_hwnd = int(scanned_hwnd)
+                if not self.last_timed_out:
+                    option = self.find_label(els_opt, want_model)
+                    if option is not None:
+                        break
+                time.sleep(min(0.05, max(0.0, deadline - time.perf_counter())))
+            attempts.append({"step": "find_model_option", "found": option is not None})
+            if option is None:
+                return _finish(False, "model_option_not_found")
+
+            ok_opt, msg_opt = self._activate_label_element(
+                option, target_hwnd, float(timeout_s), click_fn
+            )
+            attempts.append({"step": "invoke_model_option", "dispatched": ok_opt, "detail": msg_opt[:120]})
+            if not ok_opt:
+                return _finish(False, "model_option_invoke_failed")
+        else:
+            # 无下拉触发器但已出现目标模型标签：仍必须做一次独立的新扫描回读确认，绝不盲报成功。
+            if self.find_label(els, want_model) is None:
+                return _finish(
+                    False, "selector_not_found" if want_selector else "model_label_not_found"
+                )
+            if self.verify_label(
+                want_model, hwnd=int(target_hwnd or 0) or hwnd, timeout_s=float(readback_timeout_s)
+            ):
+                attempts.append({"step": "already_selected_readback", "verified": True})
+                return _finish(True, "already_selected_verified", verified=True)
+            return _finish(False, "model_label_readback_failed")
+
+        # 强制新鲜 UIA 回读校验（绝不使用点击前快照）
+        read_deadline = time.perf_counter() + max(0.05, float(readback_timeout_s))
+        while True:
+            remaining = read_deadline - time.perf_counter()
+            if remaining <= 0:
+                break
+            els_rb, scanned_hwnd = self.scan(
+                hwnd=int(target_hwnd or 0) or None,
+                max_nodes=2000,
+                timeout_s=max(0.05, min(float(timeout_s), remaining)),
+            )
+            if scanned_hwnd:
+                target_hwnd = int(scanned_hwnd)
+            found_rb = False if self.last_timed_out else (self.find_label(els_rb, want_model) is not None)
+            attempts.append({"step": "readback_scan", "found": bool(found_rb)})
+            if found_rb:
+                return _finish(True, "model_label_readback_verified", verified=True)
+            time.sleep(min(0.05, max(0.0, read_deadline - time.perf_counter())))
+        return _finish(False, "model_label_readback_timeout")

@@ -113,6 +113,8 @@ MODULES_UNDER_TEST = [
     "neurocu.bench_v2",
     "neurocu.bench_v2.run",
     "neurocu.bench_v2.bench_runner",
+    "neurocu.dpi",
+    "neurocu.process_launch",
 ]
 
 PUBLIC_SYMBOLS = [

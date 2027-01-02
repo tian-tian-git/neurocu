@@ -16,6 +16,7 @@ except Exception:
     _cv2 = None
 
 from neurocu.contracts import BBox
+from neurocu.dpi import ensure_dpi_awareness, physical_window_rect
 
 SRCCOPY = 0x00CC0020
 CAPTUREBLT = 0x40000000
@@ -132,21 +133,8 @@ def _load_user32():
 
 
 def set_dpi_awareness() -> None:
-    """尝试开启 Per-Monitor V2 DPI awareness；若进程已设定则静默忽略。"""
-    if sys.platform != "win32" or u32 is None:
-        return
-    try:
-        if hasattr(u32, "SetProcessDpiAwarenessContext"):
-            u32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
-            u32.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
-            if u32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
-                return
-    except Exception:
-        pass
-    try:
-        u32.SetProcessDPIAware()
-    except Exception:
-        pass
+    """开启 Per-Monitor DPI awareness（统一委托 neurocu.dpi.ensure_dpi_awareness）。"""
+    ensure_dpi_awareness()
 
 
 def get_cursor_pos() -> tuple[int, int]:
@@ -301,12 +289,15 @@ class WinScreenCapture:
     """纯 ctypes GDI 屏幕与窗口抓屏器。"""
 
     def __init__(self, set_dpi: bool = True) -> None:
+        self._set_dpi = bool(set_dpi)
         if set_dpi:
             set_dpi_awareness()
 
     def capture_screen(self, monitor_index: int = 0) -> tuple[np.ndarray, BBox]:
         if sys.platform != "win32" or u32 is None:
             raise RuntimeError("capture_screen is only supported on Windows")
+        if self._set_dpi:
+            set_dpi_awareness()
         monitors = _list_monitors()
         if not monitors:
             raise RuntimeError("no display monitor found")
@@ -330,11 +321,16 @@ class WinScreenCapture:
         hwnd = int(hwnd)
         if not hwnd or not u32.IsWindow(hwnd):
             return None
-        rc = RECT()
-        if not u32.GetWindowRect(hwnd, ctypes.byref(rc)):
-            return None
-        x, y = int(rc.left), int(rc.top)
-        w, h = int(rc.right - rc.left), int(rc.bottom - rc.top)
+        rect_xyxy = physical_window_rect(hwnd, user32=u32) if self._set_dpi else None
+        if rect_xyxy is not None:
+            x, y = rect_xyxy[0], rect_xyxy[1]
+            w, h = rect_xyxy[2] - rect_xyxy[0], rect_xyxy[3] - rect_xyxy[1]
+        else:
+            rc = RECT()
+            if not u32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                return None
+            x, y = int(rc.left), int(rc.top)
+            w, h = int(rc.right - rc.left), int(rc.bottom - rc.top)
         if w <= 0 or h <= 0:
             return None
 

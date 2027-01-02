@@ -233,6 +233,11 @@ class Win32InputDriver(Driver):
         self.approval_validator = None
         self.history: list[MotorAction] = []
         self._last_real_ms: float = 0.0
+        try:
+            from neurocu.dpi import ensure_dpi_awareness
+            ensure_dpi_awareness()
+        except Exception:
+            pass
 
     # ------- 可替换探测/发送辅助（便于无侵入单测与安全审查） -------
 
