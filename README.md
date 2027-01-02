@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo_app_512.png" width="120" alt="NeuroCU Logo"></p>
+
 # NeuroCU（神枢）— Biomimetic Computer Use Runtime
 
 > **模仿人类视觉神经与大脑决策机制的 Windows 计算机使用（Computer Use）运行时**
@@ -5,10 +7,10 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.10%2B%20%7C%20tested%20on%203.13-informational)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/pytest-4086%20passed%2C%200%20failed-brightgreen)](CHANGELOG.md)
+[![Tests](https://img.shields.io/badge/pytest-4273%20passed%2C%200%20failed-brightgreen)](CHANGELOG.md)
 [![Safety](https://img.shields.io/badge/default%20driver-DryRun%20%28real__input__sent%3Dfalse%29-orange)](README.md#安全与伦理声明)
 
-**一句话定位**：NeuroCU 不把桌面操作简化成“截一张全屏图 → 让大模型猜一个 `(x, y)` → 盲发一次点击”，而是把人类视觉神经与大脑的六大机制——**中央凹视觉与扫视、背侧/腹侧快慢双通路与本体感觉、预测编码与伴随放电、基底神经节技能组块、L1–L5 证据阶梯与前额叶安全抑制、L1–L5 分级自愈恢复**——映射为可运行、可测试、可审计的代码模块。主树 **4086 个单元测试全量通过（0 failed）**。
+**一句话定位**：NeuroCU 不把桌面操作简化成“截一张全屏图 → 让大模型猜一个 `(x, y)` → 盲发一次点击”，而是把人类视觉神经与大脑的六大机制——**中央凹视觉与扫视、背侧/腹侧快慢双通路与本体感觉、预测编码与伴随放电、基底神经节技能组块、L1–L5 证据阶梯与前额叶安全抑制、L1–L5 分级自愈恢复**——映射为可运行、可测试、可审计的代码模块。主树 **4273 个单元测试全量通过（0 failed）**。
 
 **English Abstract.** NeuroCU is an original, open-source Computer Use runtime for Windows inspired by human visual neuroscience and brain sensorimotor mechanisms. Instead of relying on blind pixel coordinates from full-screen screenshots at every step, it combines **proprioceptive UI Automation (UIA) and CDP fast pathways** with **on-demand foveal vision and WinRT OCR**, **corollary-discharge suppression of self-induced pixel changes**, **fire-time semantic `TargetRef` re-binding**, **basal-ganglia-style skill chunking for zero-LLM macro replay**, an **L1–L5 evidence ladder with cryptographic approval and forbidden-zone inhibition**, and **bounded L1–L5 self-healing with idempotent transactions**. Default operation is strictly **DryRun** (`real_input_sent=false`). All benchmarks cited here are local measurements or explicitly labeled self-built simulations, **not official OSWorld leaderboard scores**.
 
@@ -105,7 +107,7 @@
 
 | 指标 | 实测结果 | 条件与口径说明 |
 |---|---|---|
-| **全量单元/集成测试** | **4086 passed，0 failed，0 errors**（v0.9.38 合入 R11B 增量二次反打 7 个 P2 修复后全量实测复跑） | `python -B -m pytest tests -p no:cacheprovider` |
+| **全量单元/集成测试** | **4273 passed，0 failed，0 errors**（v0.9.38 合入 R11B 增量二次反打 7 个 P2 修复后全量实测复跑） | `python -B -m pytest tests -p no:cacheprovider` |
 | **WinUI 记事本 UIA 设值** | NeuroCU `invoke_control(use_value=True)` **53.8 ms** vs KimiCU `set_value` **240 ms**（约快 **4.5 倍**） | 2027-01-01 同机实测；NeuroCU 为本地直接调用，KimiCU 含 MCP 工具链路开销，非官方基准 |
 | **文本追加正确性** | 原值 + 追加文本**精确落盘一致**（磁盘字节比对通过） | 对比 KimiCU 追加变前缀（`'_KimiTyped_456KimiCU_SetValue_123'`）的实测问题；详见对比文档 |
 | **真实记事本安全三件套** | **3/3 pass**（精确末尾追加、未确认覆盖被拦截且原文不变、确认覆盖后磁盘精确一致） | `scripts/verify_adaptive_notepad.py` 真实独立记事本实例验收，自动安全清理本测试窗口 |
@@ -617,7 +619,7 @@ python -m pytest tests -p no:cacheprovider
 python -B -m pytest tests -p no:cacheprovider
 ```
 
-最新干净目录全量实测最后一行原文：`4086 passed in 96.01s (0:01:36)`（0 failed、0 errors；不同机器与负载下耗时会自然波动，以你本地实际输出为准）。测试临时文件统一写入操作系统临时目录下的 `neurocu_pytest/`，不会写入源码目录；浏览器 CDP 测试需要本机在标准安装路径装有 Chrome 或 Edge（本次验证环境已具备）。
+最新干净目录全量实测最后一行原文：`4273 passed in 103.38s (0:01:43)`（0 failed、0 errors；不同机器与负载下耗时会自然波动，以你本地实际输出为准）。测试临时文件统一写入操作系统临时目录下的 `neurocu_pytest/`，不会写入源码目录；浏览器 CDP 测试需要本机在标准安装路径装有 Chrome 或 Edge（本次验证环境已具备）。
 
 > 桌面会话提示：`tests/test_proprio_drivers.py` 中 `TestRealIsolatedDesktop` 等少量集成测试需要**本机交互式桌面会话**来显示独立自测窗口，个别 CLI `dry-demo` 测试也会只读扫描当前前台窗口的 UIA 控件。请在本机正常桌面终端运行全量测试；在无头服务器、非交互远程会话或同时运行其他会抢占前台窗口的自动化程序时，这几项桌面集成测试可能超时或匹配不到目标控件（此时单独用 `python -m pytest tests --ignore=tests/test_proprio_drivers.py` 可先跑纯离线部分）。
 
@@ -710,3 +712,4 @@ src/neurocu/
 本项目以 **Apache License 2.0** 开源，完整条款见 [`LICENSE`](LICENSE)。
 
 Copyright 2027 NeuroCU Contributors. Licensed under the Apache License, Version 2.0.
+- `hud_overlay.py` / `hud_logo.py`（v0.9.43 新增）：「神枢·视网膜光环」半透明可视化工作叠层与神经虹膜品牌 Logo。Win32 原生分层窗口 `WS_EX_TRANSPARENT` 鼠标真穿透、`WS_EX_NOACTIVATE` 不抢键盘焦点，`UpdateLayeredWindow` 呈现 32bpp 预乘 BGRA；胶囊内嵌半透明 Logo 与进度条、聚焦环中心留空透出下方内容；所有窗口创建、消息泵、绘制与销毁集中在专用 UI 线程完成，调用方即使不泵 Windows 消息也不会触发 DWM 未响应幽灵窗或跨线程死锁，`stop()` 带超时上限并配 `atexit` 退出兜底清理；非 Windows / dry_run 自动内存降级。

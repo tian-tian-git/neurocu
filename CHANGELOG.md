@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.9.43] - 2027-01-02
+
+### Added
+- **品牌神经虹膜 Logo 与 `hud_logo.py` / `hud_overlay.py` 半透明工作叠层**：深墨蓝 + 青绿/翡翠虹膜视觉标识（`assets/` 下 SVG 与 64–512px 真透明 RGBA PNG）；Win32 原生分层窗口实现 `WS_EX_TRANSPARENT` 鼠标真穿透、`WS_EX_NOACTIVATE` 不抢键盘焦点，胶囊内嵌 Logo/进度条 + 中心留空视网膜聚焦环。
+- **专用 UI 消息泵线程架构（防黑框残留与跨线程死锁）**：窗口创建、`UpdateLayeredWindow`、消息泵与销毁全部在专用 UI 线程同线程执行；调用方不泵消息也不会产生 DWM `Ghost` 未响应窗口；`stop()` join 超时上限 2s 并配 `atexit` 退出自动销毁兜底；非 Windows / `dry_run=True` 自动纯内存降级。
+
+### Verification
+- 发布库全量测试 **4273 passed in 103.38s (0:01:43)**（0 failed、0 errors、0 skipped）；其中 `test_hud_overlay.py` 187 项（含不泵消息主线程抗 Ghost/抗卡死与退出兜底 2 项新增回归）。
+- 子进程精确复现短 sleep 无消息泵脚本 0.42s 退出码 0、故意不调用 `stop()` 直接退出 1.31s 自动清理，退出后 `EnumWindows` 残留窗口与 `Ghost` 窗口均为 0。
+
 ## [0.9.7] - 2027-01-01
 
 ### Added
