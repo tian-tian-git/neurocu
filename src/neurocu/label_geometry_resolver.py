@@ -48,18 +48,25 @@ def _label_matches(query_norm: str, token_text: Any) -> bool:
     return False
 
 
+def _half_up_int(v: float) -> int:
+    """对称四舍五入（half-up），与项目其它坐标换算口径一致。"""
+    return math.floor(v + 0.5) if v >= 0 else math.ceil(v - 0.5)
+
+
 def _coerce_bbox(raw: Any) -> Optional[BBox]:
     if raw is None:
         return None
     if isinstance(raw, BBox):
-        return raw
-    if all(hasattr(raw, a) for a in ("x", "y", "w", "h")):
+        raw = (raw.x, raw.y, raw.w, raw.h)
+    elif all(hasattr(raw, a) for a in ("x", "y", "w", "h")):
         raw = (raw.x, raw.y, raw.w, raw.h)
     elif isinstance(raw, dict):
         if not all(k in raw for k in ("x", "y", "w", "h")):
             return None
         raw = (raw["x"], raw["y"], raw["w"], raw["h"])
     if not isinstance(raw, (list, tuple)) or len(raw) != 4:
+        return None
+    if any(isinstance(v, (bool, str, bytes, bytearray)) for v in raw):
         return None
     try:
         x, y, w, h = (float(v) for v in raw)
@@ -69,7 +76,11 @@ def _coerce_bbox(raw: Any) -> Optional[BBox]:
         return None
     if w <= 0 or h <= 0:
         return None
-    return BBox(int(round(x)), int(round(y)), int(round(w)), int(round(h)))
+    ix, iy = _half_up_int(x), _half_up_int(y)
+    iw, ih = _half_up_int(w), _half_up_int(h)
+    if iw <= 0 or ih <= 0:
+        return None
+    return BBox(ix, iy, iw, ih)
 
 
 def _extract_ocr_token(token: Any) -> tuple[str, Optional[BBox]]:
@@ -96,6 +107,25 @@ def _is_interactive_candidate(el: Any) -> bool:
     if el is None or getattr(el, "is_offscreen", False) or not getattr(el, "is_enabled", True):
         return False
     return _base_control_type(getattr(el, "control_type", "")) in INTERACTIVE_CONTROL_TYPES
+
+
+def _is_valid_candidate_bbox(box: Any) -> bool:
+    """候选几何框必须是有限数值且宽高为正，防止 NaN/负尺寸污染排序。"""
+    if box is None:
+        return False
+    try:
+        vals = (box.x, box.y, box.w, box.h)
+    except (AttributeError, TypeError):
+        return False
+    if any(isinstance(v, (bool, str, bytes, bytearray)) for v in vals):
+        return False
+    try:
+        fx, fy, fw, fh = (float(v) for v in vals)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if not all(math.isfinite(v) for v in (fx, fy, fw, fh)):
+        return False
+    return fw > 0.0 and fh > 0.0
 
 
 def _rel_score(label_box: BBox, cand_box: BBox) -> int:
@@ -157,23 +187,29 @@ def resolve_with_label_geometry(
 
     if isinstance(max_distance_px, bool):
         raise ValueError("max_distance_px 不能是布尔值")
+    if isinstance(max_distance_px, (str, bytes, bytearray)):
+        raise ValueError(f"max_distance_px 必须是有限非负数，当前为 {max_distance_px!r}")
     try:
         max_dist = float(max_distance_px)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ValueError(f"max_distance_px 必须是有限非负数，当前为 {max_distance_px!r}") from None
     if not math.isfinite(max_dist) or max_dist < 0.0:
         raise ValueError(f"max_distance_px 必须是有限非负数，当前为 {max_distance_px!r}")
     best: Optional[tuple[float, int, UIElement, int]] = None
+    has_interactive = False
     for idx, el in enumerate(els):
         if not _is_interactive_candidate(el):
             continue
+        has_interactive = True
         c_box: BBox = el.bbox
+        if not _is_valid_candidate_bbox(c_box):
+            continue
         for l_box in anchors:
             rel = _rel_score(l_box, c_box)
             if rel == 9:
                 continue
             dist = math.hypot(c_box.cx - l_box.cx, c_box.cy - l_box.cy)
-            if dist > max_dist:
+            if not math.isfinite(dist) or dist > max_dist:
                 continue
             score = rel * 1000.0 + dist
             key = (score, idx)
@@ -188,7 +224,7 @@ def resolve_with_label_geometry(
             candidates=[chosen], reason="label_geometry",
         )
 
-    if allow_point_fallback:
+    if allow_point_fallback and not has_interactive:
         L = anchors[0]
         px = float(L.x2 - 4) if L.w >= 8 else float(L.cx)
         py = float(L.cy)

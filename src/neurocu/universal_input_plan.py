@@ -56,9 +56,11 @@ def _ev(kind: str, offset_ms: float, **kw: object) -> InputEvent:
 def _to_finite_float(value: object, name: str) -> float:
     if isinstance(value, bool):
         raise ValueError(f"{name} 不能是布尔值，当前为 {value!r}")
+    if isinstance(value, (str, bytes, bytearray)):
+        raise ValueError(f"{name} 必须是数值，不能是字符串/字节串，当前为 {value!r}")
     try:
         v = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ValueError(f"{name} 必须是可转换的有限数值，当前为 {value!r}") from None
     if not math.isfinite(v):
         raise ValueError(f"{name} 必须是有限数值（拒绝 NaN/Inf），当前为 {value!r}")
@@ -285,7 +287,17 @@ def _is_valid_offset(off: object) -> bool:
 
 def validate_schedule(events: object) -> dict:
     """校验事件类型、时间偏移单调非负、按键/鼠标按钮按下与松开严格成对。"""
-    seq = list(events) if not isinstance(events, list) else events
+    try:
+        seq = list(events) if not isinstance(events, list) else events
+    except TypeError:
+        return {
+            "ok": False,
+            "errors": [f"invalid_events_iterable:{type(events).__name__}"],
+            "unclosed_keys": [],
+            "unclosed_buttons": [],
+            "total_ms": 0.0,
+            "event_count": 0,
+        }
     errors: list[str] = []
     pressed_keys: set[object] = set()
     pressed_buttons: set[object] = set()
@@ -310,23 +322,33 @@ def validate_schedule(events: object) -> dict:
 
         if kind == "key_down":
             k = ev.get("key")
-            if k in pressed_keys:
-                errors.append(f"key_double_down:{k}")
-            pressed_keys.add(k)
+            if not isinstance(k, str) or not k.strip():
+                errors.append(f"invalid_key_payload:{k!r}")
+            else:
+                if k in pressed_keys:
+                    errors.append(f"key_double_down:{k}")
+                pressed_keys.add(k)
         elif kind == "key_up":
             k = ev.get("key")
-            if k not in pressed_keys:
+            if not isinstance(k, str) or not k.strip():
+                errors.append(f"invalid_key_payload:{k!r}")
+            elif k not in pressed_keys:
                 errors.append(f"key_up_without_down:{k}")
             else:
                 pressed_keys.discard(k)
         elif kind == "mouse_down":
             b = ev.get("button")
-            if b in pressed_buttons:
-                errors.append(f"button_double_down:{b}")
-            pressed_buttons.add(b)
+            if not isinstance(b, str) or b not in _ALLOWED_BUTTONS:
+                errors.append(f"invalid_button_payload:{b!r}")
+            else:
+                if b in pressed_buttons:
+                    errors.append(f"button_double_down:{b}")
+                pressed_buttons.add(b)
         elif kind == "mouse_up":
             b = ev.get("button")
-            if b not in pressed_buttons:
+            if not isinstance(b, str) or b not in _ALLOWED_BUTTONS:
+                errors.append(f"invalid_button_payload:{b!r}")
+            elif b not in pressed_buttons:
                 errors.append(f"button_up_without_down:{b}")
             else:
                 pressed_buttons.discard(b)
