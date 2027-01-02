@@ -1,5 +1,50 @@
 # Changelog
 
+## [0.9.45] - 2027-01-02 — R16 叠层与认知桥接对抗红队加固
+
+### Security / Fixed
+- **R16 叠层与桥接红队修复**：针对 `hud_overlay.py` 与 `hud_bridge.py` 在极端脉冲周期数值、快速启停代际竞态、恶意对象脱敏边界与异常透传方面挖出的漏洞进行最小增量加固（详细 POC 与根因记录见红队任务摘要；共 [build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "neurocu"
+version = "0.9.44"
+description = "NeuroCU (神枢): Biomimetic computer-use runtime for Windows with foveal vision, proprioceptive UIA fast path, corollary discharge, skill chunks and evidence-gated safety"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "Apache-2.0"}
+authors = [{name = "NeuroCU Contributors"}]
+dependencies = [
+  "numpy>=1.24",
+  "Pillow>=9.5",
+]
+
+[project.optional-dependencies]
+win = ["pywin32>=306"]
+cv = ["opencv-python-headless>=4.8"]
+dev = ["pytest>=7.4"]
+bench = ["matplotlib>=3.7"]
+all = ["pywin32>=306", "opencv-python-headless>=4.8", "pytest>=7.4", "matplotlib>=3.7"]
+
+[project.scripts]
+neurocu = "neurocu.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+neurocu = ["**/*.ps1", "**/py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+ 项 POC 回归修后 VULN=0）。
+- 补丁通过防老洞回退门禁：原有测试 0 删改断言、不减少通过数，新增独立回归测试 0 个文件。
+
+### Verification
+- 发布库全量测试 **4395 passed in 118.02s (0:01:58)**（0 failed、0 errors）；官方隐私扫描 `scripts/release_privacy_scan.py` 通过；测试结束屏幕残留窗口 0。
+
 ## [0.9.44] - 2027-01-02
 
 ### Added

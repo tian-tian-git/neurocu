@@ -19,9 +19,11 @@
 from __future__ import annotations
 
 import functools
+import inspect
 import math
 import numbers
 import re
+import threading
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -36,6 +38,14 @@ __all__ = [
 
 _CLICK_ACTIONS = frozenset({"click", "double_click", "right_click", "tap"})
 _SAFE_GATE_RE = re.compile(r"^[A-Za-z0-9_\-]{1,32}$")
+# 脱敏开启时：除 password/secret/token/api_key 外，常见密钥前缀与凭据词同样禁止上屏
+_SENSITIVE_GATE_RE = re.compile(
+    r"pass(?:word|wd|phrase|code)|pwd|secret|token|api[_-]?key|apikey|"
+    r"private[_-]?key|bearer|authorization|auth[_-]?key|credential|cookie|"
+    r"session[_-]?id|sk[_-](?:live|test|proj)|gh[pous]_|xox[baprs][_-]|"
+    r"akia[0-9a-z]{8,}",
+    re.I,
+)
 _PLAN_LABELS = {
     "click": "定位并点击",
     "double_click": "定位并点击",
@@ -56,6 +66,38 @@ _PLAN_LABELS = {
 }
 
 
+def _safe_str(value: Any, default: str = "") -> str:
+    if value is None:
+        return default
+    try:
+        return str(value)
+    except Exception:
+        return default
+
+
+def _safe_getattr(obj: Any, name: str, default: Any = None) -> Any:
+    try:
+        return getattr(obj, name, default)
+    except Exception:
+        return default
+
+
+def _safe_dict_get(obj: dict, key: str, default: Any = None) -> Any:
+    try:
+        return dict.get(obj, key, default)
+    except Exception:
+        return default
+
+
+def _close_awaitable(obj: Any) -> None:
+    close = _safe_getattr(obj, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass
+
+
 def _is_strict_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -71,10 +113,13 @@ def _is_finite_real(value: Any) -> bool:
 
 def _valid_xy(value: Any) -> Optional[tuple[float, float]]:
     """仅接受二元 tuple/list 且两元素均为有限实数（拒绝 bool / nan / inf）。"""
-    if isinstance(value, (tuple, list)) and len(value) == 2:
-        x, y = value[0], value[1]
-        if _is_finite_real(x) and _is_finite_real(y):
-            return (float(x), float(y))
+    try:
+        if isinstance(value, (tuple, list)) and len(value) == 2:
+            x, y = value[0], value[1]
+            if _is_finite_real(x) and _is_finite_real(y):
+                return (float(x), float(y))
+    except Exception:
+        return None
     return None
 
 
@@ -82,19 +127,19 @@ def _extract_action_type(action_or_info: Any) -> str:
     if action_or_info is None:
         return ""
     if isinstance(action_or_info, str):
-        return action_or_info.strip().lower()
+        return _safe_str(action_or_info).strip().lower()
     if isinstance(action_or_info, dict):
         for key in ("action_type", "type"):
-            val = action_or_info.get(key)
+            val = _safe_dict_get(action_or_info, key)
             if isinstance(val, str) and val.strip():
                 return val.strip().lower()
-        inner = action_or_info.get("action")
+        inner = _safe_dict_get(action_or_info, "action")
         if inner is not None and not isinstance(inner, str):
             return _extract_action_type(inner)
         if isinstance(inner, str) and inner.strip():
             return inner.strip().lower()
         return ""
-    val = getattr(action_or_info, "action_type", None)
+    val = _safe_getattr(action_or_info, "action_type", None)
     if isinstance(val, str) and val.strip():
         return val.strip().lower()
     return ""
@@ -102,9 +147,9 @@ def _extract_action_type(action_or_info: Any) -> str:
 
 def _extract_target_key(action_or_info: Any) -> str:
     if isinstance(action_or_info, dict):
-        val = action_or_info.get("target_key")
+        val = _safe_dict_get(action_or_info, "target_key")
         return val if isinstance(val, str) else ""
-    val = getattr(action_or_info, "target_key", None)
+    val = _safe_getattr(action_or_info, "target_key", None)
     return val if isinstance(val, str) else ""
 
 
@@ -114,16 +159,16 @@ def _extract_target_xy(action_or_info: Any) -> Optional[tuple[float, float]]:
         return None
     for key in ("target_xy", "xy", "point"):
         if isinstance(action_or_info, dict):
-            raw = action_or_info.get(key)
+            raw = _safe_dict_get(action_or_info, key)
         else:
-            raw = getattr(action_or_info, key, None)
+            raw = _safe_getattr(action_or_info, key, None)
         xy = _valid_xy(raw)
         if xy is not None:
             return xy
-    meta = action_or_info.get("meta") if isinstance(action_or_info, dict) else getattr(action_or_info, "meta", None)
+    meta = _safe_dict_get(action_or_info, "meta") if isinstance(action_or_info, dict) else _safe_getattr(action_or_info, "meta", None)
     if isinstance(meta, dict):
         for key in ("target_xy", "xy", "point"):
-            xy = _valid_xy(meta.get(key))
+            xy = _valid_xy(_safe_dict_get(meta, key))
             if xy is not None:
                 return xy
     return None
@@ -186,6 +231,7 @@ class HudBridge:
         self._entered = False
         self._lock_step_plan = 0
         self._redact_override: Optional[bool] = None
+        self._redact_local = threading.local()
         self._last_label = self._truncate(bridge_config.start_label)
         self._last_stage = self._truncate(bridge_config.start_label)
 
@@ -268,6 +314,10 @@ class HudBridge:
         )
 
     def _effective_redact(self) -> bool:
+        # 每线程独立覆盖位：包装器并发调用（redact_text=True/False 混用）互不串扰
+        override = getattr(self._redact_local, "override", None)
+        if override is not None:
+            return override
         if self._redact_override is not None:
             return self._redact_override
         return self.bridge_config.redact_text
@@ -351,15 +401,18 @@ class HudBridge:
         if not self._enabled:
             return
         ok = True
-        if isinstance(result_or_ok, bool):
-            ok = result_or_ok
-        elif isinstance(result_or_ok, (tuple, list)) and len(result_or_ok) >= 1:
-            ok = bool(result_or_ok[0])
-        elif result_or_ok is not None and not isinstance(result_or_ok, (str, bytes)):
-            if isinstance(result_or_ok, dict):
-                ok = bool(result_or_ok.get("ok", result_or_ok.get("success", True)))
-            else:
-                ok = bool(result_or_ok)
+        try:
+            if isinstance(result_or_ok, bool):
+                ok = result_or_ok
+            elif isinstance(result_or_ok, (tuple, list)) and len(result_or_ok) >= 1:
+                ok = bool(result_or_ok[0])
+            elif result_or_ok is not None and not isinstance(result_or_ok, (str, bytes)):
+                if isinstance(result_or_ok, dict):
+                    ok = bool(_safe_dict_get(result_or_ok, "ok", _safe_dict_get(result_or_ok, "success", True)))
+                else:
+                    ok = bool(result_or_ok)
+        except Exception:
+            ok = False
 
         at = _extract_action_type(action_or_info)
         if target_xy is not None:
@@ -387,13 +440,13 @@ class HudBridge:
         """安全门拦截 / 规划异常抑制：显示「安全抑制 · 未执行」并区分来源。"""
         if not self._enabled:
             return
-        gate_s = str(gate_name) if gate_name is not None else ""
+        gate_s = _safe_str(gate_name) if gate_name is not None else ""
         gate_s = gate_s.replace("\n", " ").replace("\r", " ").strip()
         stage = "安全抑制 · 未执行"
         show_gate = bool(gate_s)
         if show_gate and self._effective_redact():
-            # 脱敏开启时只展示规整的 gate 标识，拒绝任何含 = 或敏感键名的原始串上屏
-            if not _SAFE_GATE_RE.match(gate_s) or re.search(r"password|secret|token|api_key", gate_s, re.I):
+            # 脱敏开启时只展示规整的 gate 标识，拒绝任何含 = 或敏感键名/密钥前缀的原始串上屏
+            if not _SAFE_GATE_RE.match(gate_s) or _SENSITIVE_GATE_RE.search(gate_s):
                 show_gate = False
         label = self._truncate(f"安全抑制 · {gate_s}") if show_gate else stage
         self._update(stage=stage, label=label, target_xy=None, progress=None)
@@ -402,7 +455,12 @@ class HudBridge:
         """执行器抛异常时的错误状态展示（不改变宿主异常传播）。"""
         if not self._enabled:
             return
-        detail = str(message).strip() if message else ""
+        detail = _safe_str(message) if message else ""
+        detail = detail.replace("\n", " ").replace("\r", " ").strip()
+        if detail and self._effective_redact():
+            # 脱敏开启时仅允许形如异常类名的安全标识上屏，其余细节一律隐藏
+            if not _SAFE_GATE_RE.match(detail) or _SENSITIVE_GATE_RE.search(detail):
+                detail = ""
         label = self._truncate(f"执行异常 · {detail}") if detail else "执行异常"
         self._update(stage="执行异常", label=label, target_xy=None, progress=None)
 
@@ -410,7 +468,7 @@ class HudBridge:
         """整幕结束：映射为「任务完成」/「已安全停机复核」/「已结束」。"""
         if not self._enabled:
             return
-        st = str(status or "").strip().lower()
+        st = _safe_str(status or "").strip().lower()
         if st in ("completed", "success", "done", "succeeded"):
             text, prog = "任务完成", 1.0
         elif st in ("halted_for_review", "halted", "needs_review", "safety_stop"):
@@ -447,9 +505,13 @@ def wrap_planner_with_hud(planner: Any, bridge: HudBridge, *, redact_text: Optio
 
     planner 抛异常时先 ``bridge.on_blocked("planner_error")`` 再裸 ``raise`` 原异常。
     若上下文里携带上一轮安全门拦截决策（``last_gate_decision``），同步触发 ``on_blocked``。
+    仅支持同步 callable：``async def`` planner 会直接抛 ``TypeError``，同步 callable
+    返回 awaitable（协程）也会被关闭并抛 ``TypeError``，避免未 await 协程静默流入编排器。
     """
     if not callable(planner):
         raise TypeError(f"planner must be callable, got {type(planner).__name__}")
+    if inspect.iscoroutinefunction(planner):
+        raise TypeError("planner must be a synchronous callable; async def planners are not supported")
     for meth in ("on_planning", "on_plan_ready"):
         if not callable(getattr(bridge, meth, None)):
             raise TypeError(f"bridge must provide callable {meth}(), got {type(bridge).__name__}")
@@ -465,9 +527,12 @@ def wrap_planner_with_hud(planner: Any, bridge: HudBridge, *, redact_text: Optio
             step_idx = state["call_no"]
         state["call_no"] += 1
 
-        prev_override = getattr(bridge, "_redact_override", None)
+        prev_override = (
+            getattr(bridge._redact_local, "override", None)
+            if isinstance(bridge, HudBridge) else None
+        )
         if redact_text is not None and isinstance(bridge, HudBridge):
-            bridge._redact_override = redact_text
+            bridge._redact_local.override = redact_text
         try:
             _call_bridge_variants(
                 bridge, "on_planning",
@@ -478,6 +543,9 @@ def wrap_planner_with_hud(planner: Any, bridge: HudBridge, *, redact_text: Optio
                 _call_bridge_variants(bridge, "on_blocked", [((gate,), {})])
             try:
                 result = planner(*args, **kwargs)
+                if inspect.isawaitable(result):
+                    _close_awaitable(result)
+                    raise TypeError("planner must be synchronous; got an awaitable result")
             except Exception:
                 _call_bridge_variants(bridge, "on_blocked", [(("planner_error",), {})])
                 raise
@@ -488,7 +556,7 @@ def wrap_planner_with_hud(planner: Any, bridge: HudBridge, *, redact_text: Optio
             return result
         finally:
             if redact_text is not None and isinstance(bridge, HudBridge):
-                bridge._redact_override = prev_override
+                bridge._redact_local.override = prev_override
 
     return wrapped
 
@@ -497,10 +565,14 @@ def wrap_executor_with_hud(executor: Any, bridge: HudBridge):
     """包装 executor：执行前 ``on_executing``、执行后 ``on_executed``，异常时提示错误并原样抛出。
 
     原封不动转发 ``*args, **kwargs``，兼容 ``executor(proposal)`` 与 ``executor(proposal, ctx)``，
-    返回值对象身份与调用顺序与未包装时完全一致。
+    返回值对象身份与调用顺序与未包装时完全一致。仅支持同步 callable：``async def`` executor
+    会直接抛 ``TypeError``，同步 callable 返回 awaitable（协程）也会被关闭并抛 ``TypeError``，
+    避免未 await 协程被编排器误记为已执行。
     """
     if not callable(executor):
         raise TypeError(f"executor must be callable, got {type(executor).__name__}")
+    if inspect.iscoroutinefunction(executor):
+        raise TypeError("executor must be a synchronous callable; async def executors are not supported")
     for meth in ("on_executing", "on_executed"):
         if not callable(getattr(bridge, meth, None)):
             raise TypeError(f"bridge must provide callable {meth}(), got {type(bridge).__name__}")
@@ -526,6 +598,9 @@ def wrap_executor_with_hud(executor: Any, bridge: HudBridge):
         )
         try:
             result = executor(*args, **kwargs)
+            if inspect.isawaitable(result):
+                _close_awaitable(result)
+                raise TypeError("executor must be synchronous; got an awaitable result")
         except Exception as exc:
             _call_bridge_variants(bridge, "on_error", [((type(exc).__name__,), {})])
             if not callable(getattr(bridge, "on_error", None)):

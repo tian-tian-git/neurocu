@@ -77,6 +77,9 @@ STATUS_PILL_SIZE = (440, 68)
 RETICLE_MARGIN = 24  # 半径 r 的聚焦环窗边长 = 2*r + 2*RETICLE_MARGIN = 2*r + 48
 
 _ALLOWED_POSITIONS = ("top_center", "top_right")
+# 非零脉冲周期下限与节拍等待下限：防止极小正数导致 interval 下溢为 0 的 CPU 忙转
+_MIN_POSITIVE_PULSE_PERIOD_S = 0.05
+_MIN_TICK_INTERVAL_S = 0.02
 
 
 # ---------------------------------------------------------------------------
@@ -524,6 +527,11 @@ class HudOverlayConfig:
         period = _check_finite_float(self.pulse_period_s, "pulse_period_s")
         if not (0.0 <= period <= 10.0):
             raise ValueError(f"pulse_period_s must be within [0.0, 10.0], got {self.pulse_period_s!r}")
+        if 0.0 < period < _MIN_POSITIVE_PULSE_PERIOD_S:
+            raise ValueError(
+                f"pulse_period_s must be 0.0 (static) or within [{_MIN_POSITIVE_PULSE_PERIOD_S}, 10.0], "
+                f"got {self.pulse_period_s!r}"
+            )
 
         if not isinstance(self.dry_run, bool):
             raise ValueError(f"dry_run must be a bool, got {self.dry_run!r}")
@@ -866,6 +874,7 @@ class HudOverlay:
         self._thread: Optional[threading.Thread] = None
         self._ui_thread: Optional[threading.Thread] = None
         self._ui_ready: Optional[threading.Event] = None
+        self._ui_gen: int = 0  # UI 线程代际：防止旧代线程清理/销毁新代窗口
         self._ui_dirty: bool = True
         self._force_ring_show: bool = False
         self._stop_event = threading.Event()
@@ -985,7 +994,13 @@ class HudOverlay:
 
     def _present_tick_locked(self) -> None:
         """脉冲节拍轻量重绘（仅聚焦环/确认环，避免每帧重绘状态胶囊）。必须在 UI 线程持锁调用。"""
-        self._render_frames_locked()
+        now = time.perf_counter()
+        click_age = self._click_age(now)
+        rw, rh = self._ring_size()
+        self._reticle_rgba = render_reticle_rgba(
+            (rw, rh), self.config.ring_radius_px, self._phase,
+            self._progress, self.config, click_age_s=click_age,
+        )
         if self.config.dry_run or sys.platform != "win32" or self._degraded:
             return
         backend = self._backend
@@ -1025,14 +1040,34 @@ class HudOverlay:
     def _use_win32_ui_thread(self) -> bool:
         return (not self.config.dry_run) and sys.platform == "win32"
 
-    def _ui_main(self) -> None:
-        """专用 UI 线程主函数：在本线程创建窗口、泵消息、上屏绘制并销毁窗口（全部同线程）。"""
+    def _ui_main(
+        self,
+        gen: Optional[int] = None,
+        ready_ev: Optional[threading.Event] = None,
+        stop_ev: Optional[threading.Event] = None,
+    ) -> None:
+        """专用 UI 线程主函数：在本线程创建窗口、泵消息、上屏绘制并销毁窗口（全部同线程）。
+
+        ``gen`` / ``ready_ev`` / ``stop_ev`` 为本次启动的代际令牌与专属事件：
+        旧代线程的 ``finally`` 只销毁自己创建的句柄，绝不清零/销毁新一代的窗口状态。
+        """
+        if gen is None:
+            with self._lock:
+                gen = self._ui_gen
+        if ready_ev is None:
+            ready_ev = self._ui_ready
+        if stop_ev is None:
+            stop_ev = self._stop_event
         backend: Optional[_Win32Backend] = None
+        my_pill = 0
+        my_ring = 0
         try:
             backend = _get_backend()
             with self._lock:
+                if self._ui_gen != gen:
+                    return
                 self._backend = backend
-                if self._stop_event.is_set():
+                if stop_ev.is_set() or not self._running:
                     return
                 pw, ph = STATUS_PILL_SIZE
                 rw, rh = self._ring_size()
@@ -1043,30 +1078,41 @@ class HudOverlay:
                 except Exception:
                     backend.destroy_window(hwnd_pill)
                     raise
+                my_pill, my_ring = hwnd_pill, hwnd_ring
                 self._hwnd_pill = hwnd_pill
                 self._hwnd_ring = hwnd_ring
                 self._handles = (hwnd_pill, hwnd_ring)
                 # 首帧先写像素再由 present_rgba 内 SetWindowPos(SWP_NOACTIVATE|SWP_SHOWWINDOW) 显示
                 self._present_locked()
 
-            if self._ui_ready is not None:
-                self._ui_ready.set()
+            if ready_ev is not None:
+                ready_ev.set()
 
             period = float(self.config.pulse_period_s)
-            interval = min(0.05, period / 20.0) if period > 0 else 0.03
+            if period > 0:
+                interval = min(0.05, max(_MIN_TICK_INTERVAL_S, period / 20.0))
+            else:
+                interval = 0.03
+            if not math.isfinite(interval) or interval <= 0.0:
+                interval = 0.03
 
-            while not self._stop_event.is_set():
+            while not stop_ev.is_set():
                 pump = getattr(backend, "pump_messages", None)
                 if callable(pump):
                     try:
                         pump()
                     except Exception:
                         pass
-                if self._stop_event.is_set():
+                if stop_ev.is_set():
                     break
 
                 with self._lock:
-                    if not self._running or self._degraded or self._hwnd_ring == 0:
+                    if (
+                        self._ui_gen != gen
+                        or not self._running
+                        or self._degraded
+                        or self._hwnd_ring == 0
+                    ):
                         break
                     force_show = self._force_ring_show
                     self._force_ring_show = False
@@ -1074,33 +1120,44 @@ class HudOverlay:
                         self._present_locked(force_ring_show=force_show)
                     elif period > 0 or self._click_age() is not None:
                         if period > 0:
-                            self._phase = (self._phase + interval / period) % 1.0
+                            inc = interval / period
+                            if not math.isfinite(inc):
+                                inc = 1.0
+                            inc = min(1.0, max(0.0, inc))
+                            new_phase = (self._phase + inc) % 1.0
+                            self._phase = new_phase if math.isfinite(new_phase) else 0.0
                         self._present_tick_locked()
                     if self._degraded:
                         break
 
-                self._stop_event.wait(interval)
+                stop_ev.wait(interval)
         except Exception as exc:
             with self._lock:
-                self._last_error = f"HUD window creation failed, degraded to memory-only: {exc}"
-                self._enter_degraded_locked()
+                if self._ui_gen == gen:
+                    self._last_error = f"HUD window creation failed, degraded to memory-only: {exc}"
+                    self._enter_degraded_locked()
         finally:
-            if self._ui_ready is not None:
-                self._ui_ready.set()
-            # 窗口拥有者线程亲自销毁：零跨线程 DestroyWindow 阻塞、零残留黑框
+            if ready_ev is not None:
+                ready_ev.set()
+            # 窗口拥有者线程亲自销毁：零跨线程 DestroyWindow 阻塞、零残留黑框。
+            # 只销毁本代自己创建的句柄；仅当本代仍是当前代时才清理共享状态字段。
             with self._lock:
                 b = self._backend if self._backend is not None else backend
-                handles = [self._hwnd_pill, self._hwnd_ring]
-                self._hwnd_pill = 0
-                self._hwnd_ring = 0
-                self._handles = ()
+                own_handles = [h for h in (my_pill, my_ring) if h]
+                if self._ui_gen == gen:
+                    own_handles.extend(
+                        h for h in (self._hwnd_pill, self._hwnd_ring)
+                        if h and h not in own_handles
+                    )
+                    self._hwnd_pill = 0
+                    self._hwnd_ring = 0
+                    self._handles = ()
                 if b is not None:
-                    for h in handles:
-                        if h:
-                            try:
-                                b.destroy_window(h)
-                            except Exception:
-                                pass
+                    for h in own_handles:
+                        try:
+                            b.destroy_window(h)
+                        except Exception:
+                            pass
 
     def start(self, label: str = "NeuroCU 工作中") -> None:
         """幂等启动；窗口由专用 UI 线程创建、消息泵驱动与销毁，不抢前台焦点。"""
@@ -1117,7 +1174,11 @@ class HudOverlay:
                     self._present_locked()
                 return
 
-            self._stop_event.clear()
+            self._ui_gen += 1
+            gen = self._ui_gen
+            # 每代独立停止事件：旧代线程不会被新代 start 清掉停止信号
+            self._stop_event = threading.Event()
+            stop_ev = self._stop_event
             self._degraded = False
             self._running = True
             self._hwnd_pill = 0
@@ -1137,7 +1198,10 @@ class HudOverlay:
             self._ui_ready = threading.Event()
             ui_ready_ev = self._ui_ready
             ui_thread = threading.Thread(
-                target=self._ui_main, name="NeuroCU-HUD-UI", daemon=True
+                target=self._ui_main,
+                args=(gen, ui_ready_ev, stop_ev),
+                name="NeuroCU-HUD-UI",
+                daemon=True,
             )
             self._ui_thread = ui_thread
             self._thread = ui_thread
@@ -1199,6 +1263,7 @@ class HudOverlay:
     def stop(self) -> None:
         """停止 UI 线程并销毁全部窗口；join 带超时上限，幂等且绝不抛错。"""
         with self._lock:
+            gen = self._ui_gen
             if not self._running and not self._handles and self._ui_thread is None:
                 self._stop_event.set()
                 return
@@ -1219,6 +1284,9 @@ class HudOverlay:
                 alive = False
 
         with self._lock:
+            if self._ui_gen != gen:
+                # 等待 join 期间已有新一代 start()：绝不清零/销毁新代的窗口状态
+                return
             backend = self._backend
             handles = [self._hwnd_pill, self._hwnd_ring]
             if not alive:
