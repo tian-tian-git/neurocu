@@ -70,7 +70,14 @@ MEDIA_EXTS = {
 ALLOWED_MEDIA_SHA256 = {
     "docs/benchmark_charts/01_arms_success_rate.png": "bd89fff1ee879c0546fa9e4a114f4170c9244dff1f7c8d2f0f08b584fab6ae5b",
     "docs/benchmark_charts/02_secondary_metrics.png": "71513ee743efcff0c7bf496bf1872443ebc14cec99566e3f9121d08c75630e48",
-    "docs/benchmark_charts/03_difficulty_breakdown.png": "d6ba74d62946b37276324673e004f886fe04fe90117517eef78b55a833c96a3e"
+    "docs/benchmark_charts/03_difficulty_breakdown.png": "d6ba74d62946b37276324673e004f886fe04fe90117517eef78b55a833c96a3e",
+
+    # NeuroCU programmatic SVG-rendered brand logos (vector exports, not screenshots):
+    "assets/logo_app_512.png": "2e5ca141fec2d63c491d8d53519b8409311638e72a60402797eaab585ca8f9a3",
+    "assets/logo_mark_512.png": "e24880964b37e61a24c93b0b0ea1e95cb9759727c9af3749981711e3342c4487",
+    "assets/logo_mark_256.png": "febe05343d28000a49b09bd27bda698644fbc3e16c54492a079ad96188838a5e",
+    "assets/logo_mark_128.png": "855007bfb8204fbe791224b61302e2f596bc41c6f7fbc72b64ded877e5ea0d66",
+    "assets/logo_mark_64.png": "f335724dde84281fd8460d6057ac40d53df398b854446b64287f279ec9fde10f",
 }
 
 SKIP_DIRS = {

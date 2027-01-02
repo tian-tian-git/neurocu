@@ -7,10 +7,10 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.10%2B%20%7C%20tested%20on%203.13-informational)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/pytest-4273%20passed%2C%200%20failed-brightgreen)](CHANGELOG.md)
+[![Tests](https://img.shields.io/badge/pytest-4395%20passed%2C%200%20failed-brightgreen)](CHANGELOG.md)
 [![Safety](https://img.shields.io/badge/default%20driver-DryRun%20%28real__input__sent%3Dfalse%29-orange)](README.md#安全与伦理声明)
 
-**一句话定位**：NeuroCU 不把桌面操作简化成“截一张全屏图 → 让大模型猜一个 `(x, y)` → 盲发一次点击”，而是把人类视觉神经与大脑的六大机制——**中央凹视觉与扫视、背侧/腹侧快慢双通路与本体感觉、预测编码与伴随放电、基底神经节技能组块、L1–L5 证据阶梯与前额叶安全抑制、L1–L5 分级自愈恢复**——映射为可运行、可测试、可审计的代码模块。主树 **4273 个单元测试全量通过（0 failed）**。
+**一句话定位**：NeuroCU 不把桌面操作简化成“截一张全屏图 → 让大模型猜一个 `(x, y)` → 盲发一次点击”，而是把人类视觉神经与大脑的六大机制——**中央凹视觉与扫视、背侧/腹侧快慢双通路与本体感觉、预测编码与伴随放电、基底神经节技能组块、L1–L5 证据阶梯与前额叶安全抑制、L1–L5 分级自愈恢复**——映射为可运行、可测试、可审计的代码模块。主树 **4395 个单元测试全量通过（0 failed）**。
 
 **English Abstract.** NeuroCU is an original, open-source Computer Use runtime for Windows inspired by human visual neuroscience and brain sensorimotor mechanisms. Instead of relying on blind pixel coordinates from full-screen screenshots at every step, it combines **proprioceptive UI Automation (UIA) and CDP fast pathways** with **on-demand foveal vision and WinRT OCR**, **corollary-discharge suppression of self-induced pixel changes**, **fire-time semantic `TargetRef` re-binding**, **basal-ganglia-style skill chunking for zero-LLM macro replay**, an **L1–L5 evidence ladder with cryptographic approval and forbidden-zone inhibition**, and **bounded L1–L5 self-healing with idempotent transactions**. Default operation is strictly **DryRun** (`real_input_sent=false`). All benchmarks cited here are local measurements or explicitly labeled self-built simulations, **not official OSWorld leaderboard scores**.
 
@@ -97,6 +97,12 @@
     - 预算护栏：4 次本地 / 2 次重规划 / 12 次全局失败预算，300→2400 ms 退避，成功即重置计数。**实测 50 连败级别序列 `[1, 1, 2, 3, 4, 4, 5, ...]`，第 7 次即转人工，后 43 次保持 L5 零自动重试**。
   - `idempotent_exec/`：每步带前置状态探针，执行前和超时重试前先探目标状态是否已达成（已达成则跳过）；丢回执时复探确认而不是盲目重发（实测物理文本输入仅 1 次、提交仅 1 次）；checkpoint 断点续跑与可逆步骤逆序补偿，不可逆步骤失败标记 `partial_manual_review=True` 交人复核。
 
+### 7. 半透明可视化工作叠层与认知桥接（Human-Visible HUD Overlay & Non-Intrusive Bridge）
+
+- **工作时让用户看得见、绝不抢操作**：半透明胶囊内嵌品牌 Logo 与进度条，中心留空的视网膜聚焦环标出当前关注位置；鼠标点击直接穿透、不抢键盘焦点，所有真实窗口操作在专用 UI 消息泵线程同线程完成。
+- `hud_overlay.py` / `hud_logo.py`（v0.9.43 新增）：「神枢·视网膜光环」半透明可视化工作叠层与神经虹膜品牌 Logo。Win32 原生分层窗口 `WS_EX_TRANSPARENT` 鼠标真穿透、`WS_EX_NOACTIVATE` 不抢键盘焦点，`UpdateLayeredWindow` 呈现 32bpp 预乘 BGRA；胶囊内嵌半透明 Logo 与进度条、聚焦环中心留空透出下方内容；所有窗口创建、消息泵、绘制与销毁集中在专用 UI 线程完成，调用方即使不泵 Windows 消息也不会触发 DWM 未响应幽灵窗或跨线程死锁，`stop()` 带超时上限并配 `atexit` 退出兜底清理；非 Windows / dry_run 自动内存降级。
+- `hud_bridge.py`：把 `HudOverlay` 非侵入接入认知执行管线的桥接层。提供 `HudBridge`（上下文管理器，内部自建叠层负责启停销毁、外部注入叠层只更新不接管生命周期）、`wrap_planner_with_hud` 与 `wrap_executor_with_hud`（原样透传 planner/executor 返回值与异常，叠层异常内部兜底并记入 `last_hud_error`）；默认开启隐私脱敏（不上屏原始输入文本与长目标串），按动作类型显示中文阶段标签、合法坐标聚焦与点击确认光环、安全抑制与停机复核状态，支持 `enabled=False` 完全旁路。
+
 ---
 
 ## 真实实测数据亮点
@@ -107,7 +113,7 @@
 
 | 指标 | 实测结果 | 条件与口径说明 |
 |---|---|---|
-| **全量单元/集成测试** | **4273 passed，0 failed，0 errors**（v0.9.38 合入 R11B 增量二次反打 7 个 P2 修复后全量实测复跑） | `python -B -m pytest tests -p no:cacheprovider` |
+| **全量单元/集成测试** | **4395 passed，0 failed，0 errors**（v0.9.44 合入 hud_bridge 非侵入叠层桥接后全量实测复跑） | `python -B -m pytest tests -p no:cacheprovider` |
 | **WinUI 记事本 UIA 设值** | NeuroCU `invoke_control(use_value=True)` **53.8 ms** vs KimiCU `set_value` **240 ms**（约快 **4.5 倍**） | 2027-01-01 同机实测；NeuroCU 为本地直接调用，KimiCU 含 MCP 工具链路开销，非官方基准 |
 | **文本追加正确性** | 原值 + 追加文本**精确落盘一致**（磁盘字节比对通过） | 对比 KimiCU 追加变前缀（`'_KimiTyped_456KimiCU_SetValue_123'`）的实测问题；详见对比文档 |
 | **真实记事本安全三件套** | **3/3 pass**（精确末尾追加、未确认覆盖被拦截且原文不变、确认覆盖后磁盘精确一致） | `scripts/verify_adaptive_notepad.py` 真实独立记事本实例验收，自动安全清理本测试窗口 |
@@ -154,7 +160,6 @@ R4.2 来自在真实 Electron 办公客户端上用 NeuroCU 自身驱动多会�
 - **原子快照恢复**：`snapshot()` / `restore()` 先完整白名单与类型校验再整体替换引用，坏数据抛 `ValueError` 且原状态零污染；全接口 `RLock` 线程安全。
 - **定位边界（与主树既有模块正交互补）**：`cognition` 决定现在做什么、`chunks_reflex` 提供熟练技能怎么做、`recovery` 决定失败后怎么救、`stagnation_guard` 判断是否卡住，而 `working_memory` 回答「我现在记着什么 + 以前类似情境发生过什么」。新增 57 个专项测试，全量达 **2217 passed**。
 
-
 ## R4.5 新增：仿生人脑闭环编排器 `cognitive_loop` + 标准 `examples/` 与可视化回放页
 
 在已有工作记忆、停滞监督、安全闸与执行驱动之上，`src/neurocu/cognitive_loop/` 提供把各脑区串成完整认知回路的编排器：
@@ -172,6 +177,7 @@ R4.2 来自在真实 Electron 办公客户端上用 NeuroCU 自身驱动多会�
 - `03_working_memory_episodic.py`：工作记忆 7±2 槽位与情景经验检索避坑、成败反馈；
 - `04_stagnation_and_safety.py`：停滞监督换策略与禁区/审批安全闸拦截；
 - `05_skill_recovery_loop.py`：技能组块回放与分级自愈恢复；
+- `06_hud_cognitive_loop.py`：半透明工作叠层接入认知回路（`hud_bridge` 默认 dry_run 零弹窗对照演示，加 `--live` 在 Windows 上开启真窗叠层并自检零残留销毁）；
 - 每个脚本末尾输出 `RESULT_JSON: {...}`（含 `passed` 与多步 `trace`），运行 `python examples/build_showcase_html.py` 会真实运行上述 5 个示例并生成单文件零外链离线网页 `examples/showcase.html`（想保留工作区干净不改动已跟踪文件，可加 `--out` 指定输出路径，例如 `python examples/build_showcase_html.py --out "$env:TEMP\neurocu_showcase.html"`），用浏览器直接打开即可按播放/步进回放六仿生根儿的轨迹、放行/拦截状态与真实返回 JSON。
 
 ---
@@ -199,7 +205,6 @@ NeuroCU 不靠“自己说安全”，而是让独立红队智能体编写 **41 
   - **`read_value` 空串假阴性覆盖保护（P1）**：跨通道二次读值核验，避免单一读值接口异常返回 `""` 时把非空真实文本框误判为空框而未经确认覆盖。
   - 同步加固：禁用/离屏输入框过滤、非有限点击 bbox 拦截、禁区多匹配全量遍历与密码框 automation_id 覆盖、反注入盾空白拆字归一化、ROI 哈希严格 hex 校验、幂等重试前置探针全量复核与严格类型比较、宏越界与交替成败绕过全局连败熔断修复、工作记忆 camelCase/嵌套敏感键递归脱敏与恢复拒收。
 
-
 ## R4.6 新增：`win_adapters` Windows 常用应用「语义意图 → 安全动作计划」适配器
 
 `src/neurocu/win_adapters/` 把常见 Windows 软件的结构化操作意图编译成**可审计、JSON 可序列化的动作计划 `PlanBundle`**——它只生成计划与定位提示，本身绝不启动程序、绝不注入真实键鼠：
@@ -210,7 +215,6 @@ NeuroCU 不靠“自己说安全”，而是让独立红队智能体编写 **41 
 - **审计脱敏与确定性**：`PlanBundle.to_dict()` 供执行器使用，`redacted_dict()` 将文本字段替换为 `<text len=N>` 长度占位，即使输入含密码/口令也不在导出审计中泄露；同输入多次生成 JSON 字节完全一致。统一入口：`from neurocu.win_adapters import build_app_plan`。
 
 ---
-
 
 ## MM5 第三轮安全红队：补丁二次反打与新边界（14 个攻破 → 51/51 全拦截）
 
@@ -233,7 +237,6 @@ NeuroCU 不靠“自己说安全”，而是让独立红队智能体编写 **41 
 6. **`ocr/grounding.py`、`ocr/types_def.py`**：修复显式 `scale=1.0` 被误判为未传而回落 `ocr_result.scale`（导致点击坐标整体缩半）的覆盖逻辑，并拒绝 `NaN`/`Inf` 缩放系数产生退化 `BBox(0,0,0,0)`。
 
 ---
-
 
 ## 大众通用大模型 CU 与游戏感知全链路（v0.9.14–v0.9.22 新增模块协同）
 
@@ -307,7 +310,6 @@ assert blocked["status"] == "blocked_invalid_plan" and calls == {"obs": 0, "act"
 
 > 再次说明：上表是 **NeuroCU 自研合成靶场内部对照基准**（`BENCHMARK_NAME = NeuroCU-SynthArena-Internal-1.0`），用于隔离验证伴随放电自运动补偿与几何拒识机制本身的效果，**不是 OSWorld 等第三方官方榜单分数，也不代表真实商业游戏的通关率**。
 
-
 ## MM6 第四轮安全红队：大模型接口与隐私壳专项（17 个攻破 → 48/48 全拦截）
 
 继 MM5 之后，MiniMax 红队针对新发布的通用模块（`vlm_gateway`、`scene_digest`、`intent_skills`、`synth_arena`、`roi_tracker`、`closed_loop_core`、`arena_benchmark`）发起 **48 个独立 POC** 攻击。监工在当前 GitHub v0.9.26 代码副本上独立复现：**未打补丁 17 个攻破（P0 3 / P1 8 / P2 6）→ 应用本轮 6 个补丁后 0 攻破（48/48 `BLOCKED_SAFE`、0 `ERROR_IN_POC`）**；随后用 `git archive HEAD` 完整干净归档应用补丁跑全量 pytest 全绿后发布。
@@ -324,7 +326,6 @@ assert blocked["status"] == "blocked_invalid_plan" and calls == {"obs": 0, "act"
 > 设计边界如实记录：R6 其余 31 个 POC（本机简写地址拒绝、点击坐标不强制夹屏、键别名不归一、强制吸附阈值边界等）属于契约内安全拒止或设计取舍，未硬凑为漏洞。基线 8 个纯内存测试文件补丁前后均 343 passed / 0 failed（红队沙箱实测）。
 
 ---
-
 
 ## MM7 第五轮安全红队：R6 补丁二次反打与通用模块边界（18 个攻破 → 52/52 全拦截）
 
@@ -619,7 +620,7 @@ python -m pytest tests -p no:cacheprovider
 python -B -m pytest tests -p no:cacheprovider
 ```
 
-最新干净目录全量实测最后一行原文：`4273 passed in 103.38s (0:01:43)`（0 failed、0 errors；不同机器与负载下耗时会自然波动，以你本地实际输出为准）。测试临时文件统一写入操作系统临时目录下的 `neurocu_pytest/`，不会写入源码目录；浏览器 CDP 测试需要本机在标准安装路径装有 Chrome 或 Edge（本次验证环境已具备）。
+最新干净目录全量实测最后一行原文：`4395 passed in 131.90s (0:02:11)`（0 failed、0 errors；不同机器与负载下耗时会自然波动，以你本地实际输出为准）。测试临时文件统一写入操作系统临时目录下的 `neurocu_pytest/`，不会写入源码目录；浏览器 CDP 测试需要本机在标准安装路径装有 Chrome 或 Edge（本次验证环境已具备）。
 
 > 桌面会话提示：`tests/test_proprio_drivers.py` 中 `TestRealIsolatedDesktop` 等少量集成测试需要**本机交互式桌面会话**来显示独立自测窗口，个别 CLI `dry-demo` 测试也会只读扫描当前前台窗口的 UIA 控件。请在本机正常桌面终端运行全量测试；在无头服务器、非交互远程会话或同时运行其他会抢占前台窗口的自动化程序时，这几项桌面集成测试可能超时或匹配不到目标控件（此时单独用 `python -m pytest tests --ignore=tests/test_proprio_drivers.py` 可先跑纯离线部分）。
 
@@ -712,4 +713,3 @@ src/neurocu/
 本项目以 **Apache License 2.0** 开源，完整条款见 [`LICENSE`](LICENSE)。
 
 Copyright 2027 NeuroCU Contributors. Licensed under the Apache License, Version 2.0.
-- `hud_overlay.py` / `hud_logo.py`（v0.9.43 新增）：「神枢·视网膜光环」半透明可视化工作叠层与神经虹膜品牌 Logo。Win32 原生分层窗口 `WS_EX_TRANSPARENT` 鼠标真穿透、`WS_EX_NOACTIVATE` 不抢键盘焦点，`UpdateLayeredWindow` 呈现 32bpp 预乘 BGRA；胶囊内嵌半透明 Logo 与进度条、聚焦环中心留空透出下方内容；所有窗口创建、消息泵、绘制与销毁集中在专用 UI 线程完成，调用方即使不泵 Windows 消息也不会触发 DWM 未响应幽灵窗或跨线程死锁，`stop()` 带超时上限并配 `atexit` 退出兜底清理；非 Windows / dry_run 自动内存降级。

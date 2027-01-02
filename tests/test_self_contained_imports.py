@@ -39,6 +39,7 @@ MODULES_UNDER_TEST = [
     "neurocu.cognitive_loop.types",
     "neurocu.cognitive_loop.orchestrator",
     "neurocu.cognitive_loop.planners",
+    "neurocu.hud_bridge",
     "neurocu.win_adapters",
     "neurocu.win_adapters.types",
     "neurocu.win_adapters.base",

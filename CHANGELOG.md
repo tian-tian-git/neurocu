@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.9.44] - 2027-01-02
+
+### Added
+- **`src/neurocu/hud_bridge.py` 非侵入叠层桥接层**：`HudBridge`（所有权分离：内部自建负责启停销毁、外部注入只更新不接管；`enabled=False` 完全旁路）、`wrap_planner_with_hud` 与 `wrap_executor_with_hud`（原样透传返回值与异常，叠层异常内部隔离记入 `last_hud_error`）；默认 `redact_text=True` 隐私脱敏与 `max_label_chars` 标签截断，安全门拦截自动展示「安全抑制 · 未执行」。
+- **`examples/06_hud_cognitive_loop.py`**：默认 dry_run 对照演示（验证带/不带叠层 episode 状态与轨迹数一致），`--live` 真机半透明叠层演示并自检全部窗口销毁。
+- **`tests/test_hud_bridge.py`**：121 项测试；`test_self_contained_imports.py` 纳入 `neurocu.hud_bridge`。
+
+### Verification
+- 发布库全量测试 **4395 passed in 131.90s (0:02:11)**（0 failed、0 errors）；监工独立复跑 `--live` 真窗示例输出 `ALL_HUD_WINDOWS_DESTROYED=True` 且 10s 内进程退出，屏幕零残留窗口与零 `Ghost` 窗口。
+
 ## [0.9.43] - 2027-01-02
 
 ### Added
