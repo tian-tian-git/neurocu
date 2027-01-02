@@ -23,20 +23,6 @@ def _finite_float(value: object) -> float | None:
     return v if math.isfinite(v) else None
 
 
-def _validate_source_weights(weights: object) -> dict[str, float]:
-    if not isinstance(weights, dict):
-        raise ValueError("source_weights 必须是 dict[str, float]")
-    out: dict[str, float] = {}
-    for key, value in weights.items():
-        if not isinstance(key, str):
-            raise ValueError(f"source_weights 的键必须是字符串，当前为 {key!r}")
-        v = _finite_float(value)
-        if v is None or v < 0.0:
-            raise ValueError(f"source_weights[{key!r}] 必须是非负有限数值，当前为 {value!r}")
-        out[key] = v
-    return out
-
-
 def _num_tuple(value: object, length: int) -> tuple[float, ...] | None:
     if not isinstance(value, (list, tuple)) or len(value) != length:
         return None
@@ -49,11 +35,62 @@ def _num_tuple(value: object, length: int) -> tuple[float, ...] | None:
     return tuple(out)
 
 
+def _validate_threshold(value: object, name: str, lo: float, hi: float, *, lo_inclusive: bool) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} 必须是有限数值，当前为 {value!r}")
+    try:
+        v = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f"{name} 必须是有限数值，当前为 {value!r}") from None
+    if not math.isfinite(v):
+        raise ValueError(f"{name} 必须是有限数值，当前为 {value!r}")
+    lower_ok = v >= lo if lo_inclusive else v > lo
+    if not (lower_ok and v <= hi):
+        bracket = "[" if lo_inclusive else "("
+        raise ValueError(f"{name} 必须在 {bracket}{lo}, {hi}] 内，当前为 {value!r}")
+    return v
+
+
+def _validate_source_weights(source_weights: object) -> dict[str, float]:
+    if not isinstance(source_weights, dict):
+        raise ValueError("source_weights 必须是 dict[str, float]")
+    cleaned: dict[str, float] = {}
+    for source, raw_weight in source_weights.items():
+        if not isinstance(source, str) or not source:
+            raise ValueError(f"source_weights 的 source 必须是非空字符串，当前为 {source!r}")
+        if isinstance(raw_weight, bool) or not isinstance(raw_weight, (int, float)):
+            raise ValueError(f"source_weights[{source!r}] 必须是有限数值（拒绝字符串/bool/None）")
+        try:
+            weight = float(raw_weight)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError(f"source_weights[{source!r}] 必须是有限正数") from None
+        if not math.isfinite(weight) or weight <= 0.0:
+            raise ValueError(f"source_weights[{source!r}] 必须是有限正数，当前为 {raw_weight!r}")
+        cleaned[source] = weight
+    return cleaned
+
+
 def box_iou(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
-    ax, ay, aw, ah = (float(v) for v in a)
-    bx, by, bw, bh = (float(v) for v in b)
+    try:
+        ax, ay, aw, ah = (float(v) for v in a)
+        bx, by, bw, bh = (float(v) for v in b)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    if not all(math.isfinite(v) for v in (ax, ay, aw, ah, bx, by, bw, bh)):
+        return 0.0
     if aw <= 0.0 or ah <= 0.0 or bw <= 0.0 or bh <= 0.0:
         return 0.0
+    magnitude = max(abs(ax), abs(ay), abs(aw), abs(ah), abs(bx), abs(by), abs(bw), abs(bh))
+    if magnitude > 1e150:
+        shift = -600
+        ax, ay, aw, ah = (math.ldexp(v, shift) for v in (ax, ay, aw, ah))
+        bx, by, bw, bh = (math.ldexp(v, shift) for v in (bx, by, bw, bh))
+        if aw <= 0.0 or ah <= 0.0 or bw <= 0.0 or bh <= 0.0:
+            return 0.0
+    elif 0.0 < magnitude < 1e-150:
+        shift = 600
+        ax, ay, aw, ah = (math.ldexp(v, shift) for v in (ax, ay, aw, ah))
+        bx, by, bw, bh = (math.ldexp(v, shift) for v in (bx, by, bw, bh))
     ax2, ay2 = ax + aw, ay + ah
     bx2, by2 = bx + bw, by + bh
     iw = max(0.0, min(ax2, bx2) - max(ax, bx))
@@ -149,14 +186,14 @@ def normalize_candidate(cand: dict) -> dict | None:
 
 def _consensus_box(members: list[dict]) -> tuple[int, int, int, int]:
     total_mw = sum(m["mw"] for m in members)
-    use_mw = total_mw > 0.0
+    use_mw = total_mw > 0.0 and math.isfinite(total_mw)
     denom = total_mw if use_mw else float(len(members))
     sums = [0.0, 0.0, 0.0, 0.0]
     for m in members:
-        w = m["mw"] if use_mw else 1.0
+        w = (m["mw"] / denom) if use_mw else (1.0 / denom)
         for i in range(4):
             sums[i] += w * m["box"][i]
-    avg = [s / denom for s in sums]
+    avg = sums
     bx = int(math.floor(avg[0] + 0.5))
     by = int(math.floor(avg[1] + 0.5))
     bw = max(1, int(math.floor(avg[2] + 0.5)))
@@ -172,18 +209,12 @@ def fuse_candidates(
     min_confidence: float = 0.0,
     conflict_margin_ratio: float = 0.25,
 ) -> dict:
-    if not (0.0 < iou_threshold <= 1.0):
-        raise ValueError(f"iou_threshold 必须在 (0, 1] 内，当前为 {iou_threshold!r}")
-    if not (0.0 <= min_confidence <= 1.0):
-        raise ValueError(f"min_confidence 必须在 [0, 1] 内，当前为 {min_confidence!r}")
-    if not (0.0 <= conflict_margin_ratio <= 1.0):
-        raise ValueError(f"conflict_margin_ratio 必须在 [0, 1] 内，当前为 {conflict_margin_ratio!r}")
-
-    weights = (
-        DEFAULT_SOURCE_WEIGHTS
-        if source_weights is None
-        else _validate_source_weights(source_weights)
+    iou_threshold = _validate_threshold(iou_threshold, "iou_threshold", 0.0, 1.0, lo_inclusive=False)
+    min_confidence = _validate_threshold(min_confidence, "min_confidence", 0.0, 1.0, lo_inclusive=True)
+    conflict_margin_ratio = _validate_threshold(
+        conflict_margin_ratio, "conflict_margin_ratio", 0.0, 1.0, lo_inclusive=True
     )
+    weights = DEFAULT_SOURCE_WEIGHTS if source_weights is None else _validate_source_weights(source_weights)
 
     def weight_of(source: str) -> float:
         return float(weights.get(source, _UNKNOWN_SOURCE_WEIGHT))
@@ -224,7 +255,12 @@ def fuse_candidates(
     clusters: list[dict] = []
     for cl in raw_clusters:
         members = cl["members"]
-        support = float(sum(weight_of(m["source"]) * m["confidence"] for m in members))
+        support = 0.0
+        for m in members:
+            term = weight_of(m["source"]) * m["confidence"]
+            if not math.isfinite(term) or not math.isfinite(support + term):
+                raise ValueError("source_weights 数值过大导致 support 溢出")
+            support += term
         sources = sorted({m["source"] for m in members})
         clusters.append(
             {

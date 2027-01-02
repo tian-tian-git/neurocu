@@ -27,7 +27,7 @@ def _finite_float(value: object, name: str) -> float:
         raise ValueError(f"{name} 必须是有限数值（不能是 bool/None），当前为 {value!r}")
     try:
         v = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ValueError(f"{name} 必须是有限数值，当前为 {value!r}") from None
     if not math.isfinite(v):
         raise ValueError(f"{name} 必须是有限数值（拒绝 NaN/Inf），当前为 {value!r}")
@@ -85,12 +85,14 @@ def _expand_skill(skill: dict) -> list[tuple[dict, dict]]:
             elif isinstance(item, dict):
                 if "chord" in item:
                     chord_keys = item["chord"]
+                    if (
+                        not isinstance(chord_keys, (list, tuple))
+                        or isinstance(chord_keys, (str, bytes))
+                        or not (1 <= len(chord_keys) <= 6)
+                    ):
+                        raise ValueError("key_combo_seq 的 chord 必须是长度 1..6 的按键 list")
                     action = {"type": "chord", "keys": chord_keys}
-                    label_key = (
-                        "+".join(str(k) for k in chord_keys)
-                        if isinstance(chord_keys, (list, tuple))
-                        else str(chord_keys)
-                    )
+                    label_key = "+".join(str(k) for k in chord_keys)
                     subs.append((action, {"type": "chord", "key_label": label_key}))
                 elif "key" in item:
                     action = {
@@ -195,7 +197,7 @@ def compile_skill(
     for idx, (sub_action, _label) in enumerate(subs):
         try:
             evs = plan_action(sub_action)
-        except ValueError as exc:
+        except (ValueError, OverflowError, TypeError) as exc:
             raise ValueError(f"sub_action #{idx} invalid: {exc}") from None
         end_rel = max(ev.offset_ms for ev in evs)
         rounded_end = max(round(float(ev.offset_ms) + cursor, 4) for ev in evs)

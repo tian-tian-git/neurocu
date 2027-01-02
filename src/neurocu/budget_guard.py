@@ -26,7 +26,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, DecimalException, InvalidOperation, localcontext
 from typing import Any, Callable, Iterator
 
 __all__ = [
@@ -42,6 +42,76 @@ __all__ = [
 _COST_QUANT = Decimal("0.00000001")
 _MILLION = Decimal(1_000_000)
 _WINDOW_S = 60.0
+_MAX_MONEY_DIGITS = 1000
+
+
+def _digits_of(value: Decimal) -> int:
+    return len(value.as_tuple().digits)
+
+
+def _compute_cost_exact(
+    input_tokens: int, output_tokens: int, input_price_per_m: Decimal, output_price_per_m: Decimal
+) -> Decimal:
+    """Exact (unquantized) cost with enough working precision for finite inputs."""
+    digit_terms = [28]
+    if input_price_per_m != 0 and input_tokens:
+        digit_terms.append(len(str(input_tokens)) + _digits_of(input_price_per_m) + 8)
+    if output_price_per_m != 0 and output_tokens:
+        digit_terms.append(len(str(output_tokens)) + _digits_of(output_price_per_m) + 8)
+    prec_needed = max(digit_terms)
+    if prec_needed > _MAX_MONEY_DIGITS:
+        raise ValueError("cost operands exceed supported magnitude/precision")
+    with localcontext() as ctx:
+        ctx.prec = prec_needed
+        try:
+            return (
+                Decimal(input_tokens) * input_price_per_m
+                + Decimal(output_tokens) * output_price_per_m
+            ) / _MILLION
+        except DecimalException as exc:
+            raise ValueError(f"cost computation failed: {exc}") from None
+
+
+def _quantize_cost(value: Decimal) -> Decimal:
+    if not isinstance(value, Decimal) or not value.is_finite():
+        raise ValueError("cost must be a finite Decimal")
+    if value == 0:
+        return Decimal("0").quantize(_COST_QUANT)
+    adjusted = value.adjusted()
+    if adjusted > _MAX_MONEY_DIGITS or adjusted < -_MAX_MONEY_DIGITS * 4:
+        raise ValueError("cost exceeds supported magnitude")
+    prec = max(28, adjusted + 16, _digits_of(value) + 16)
+    if prec > _MAX_MONEY_DIGITS:
+        raise ValueError("cost exceeds supported magnitude")
+    with localcontext() as ctx:
+        ctx.prec = prec
+        try:
+            return value.quantize(_COST_QUANT)
+        except DecimalException as exc:
+            raise ValueError(f"cost out of supported range: {exc}") from None
+
+
+def _add_exact(left: Decimal, right: Decimal) -> Decimal:
+    if not right:
+        return left
+    if not left:
+        return right
+    top = max(left.adjusted(), right.adjusted())
+    bottom = min(left.as_tuple().exponent, right.as_tuple().exponent)
+    prec = max(28, _digits_of(left) + _digits_of(right) + 8)
+    span = top - bottom + 8
+    if span > _MAX_MONEY_DIGITS:
+        prec = max(prec, _MAX_MONEY_DIGITS)
+    else:
+        prec = max(prec, span)
+    if prec > _MAX_MONEY_DIGITS:
+        prec = _MAX_MONEY_DIGITS
+    with localcontext() as ctx:
+        ctx.prec = prec
+        try:
+            return left + right
+        except DecimalException as exc:
+            raise ValueError(f"cost accumulation failed: {exc}") from None
 
 
 class BudgetGuardError(Exception):
@@ -127,8 +197,7 @@ def compute_cost_cny(
     out_tok = _validate_token_count(output_tokens, "output_tokens")
     in_price = _non_negative_price(input_price_per_m, "input_price_per_m")
     out_price = _non_negative_price(output_price_per_m, "output_price_per_m")
-    cost = (Decimal(in_tok) / _MILLION) * in_price + (Decimal(out_tok) / _MILLION) * out_price
-    return cost.quantize(_COST_QUANT)
+    return _quantize_cost(_compute_cost_exact(in_tok, out_tok, in_price, out_price))
 
 
 @dataclass(frozen=True)
@@ -197,10 +266,15 @@ class BudgetGuard:
             config = BudgetGuardConfig(**config_kwargs)
         elif not isinstance(config, BudgetGuardConfig):
             raise TypeError("config must be a BudgetGuardConfig instance")
+        if config.persist_path is not None and (
+            not isinstance(config.persist_path, str) or not config.persist_path.strip()
+        ):
+            raise ValueError("persist_path must be a non-empty path when provided")
         self.config = config
         self._clock = clock if clock is not None else time.time
         self._lock = threading.RLock()
         self._committed_spent = Decimal("0")
+        self._spent_exact = Decimal("0")
         self._committed_tokens = 0
         self._committed_requests = 0
         self._tripped = False
@@ -219,6 +293,7 @@ class BudgetGuard:
         return {
             "version": 1,
             "committed_spent_cny": str(self._committed_spent),
+            "committed_spent_exact_cny": str(self._spent_exact),
             "committed_tokens": self._committed_tokens,
             "committed_requests": self._committed_requests,
             "tripped": self._tripped,
@@ -259,9 +334,15 @@ class BudgetGuard:
             digest = doc.get("sha256")
             if not isinstance(digest, str) or digest != self._digest(payload):
                 raise LedgerCorruptionError("ledger checksum mismatch")
+            if payload.get("version") != 1:
+                raise LedgerCorruptionError("unsupported ledger version")
             spent = Decimal(str(payload["committed_spent_cny"]))
             if not spent.is_finite() or spent < 0:
                 raise LedgerCorruptionError("invalid committed spend in ledger")
+            exact_raw = payload.get("committed_spent_exact_cny", payload["committed_spent_cny"])
+            exact_spent = Decimal(str(exact_raw))
+            if not exact_spent.is_finite() or exact_spent < 0:
+                raise LedgerCorruptionError("invalid committed exact spend in ledger")
             tokens = payload["committed_tokens"]
             requests = payload["committed_requests"]
             if isinstance(tokens, bool) or not isinstance(tokens, int) or tokens < 0:
@@ -291,6 +372,7 @@ class BudgetGuard:
             raise LedgerCorruptionError(f"failed to load ledger: {exc}") from exc
 
         self._committed_spent = spent
+        self._spent_exact = exact_spent
         self._committed_tokens = tokens
         self._committed_requests = requests
         self._tripped = tripped
@@ -346,11 +428,17 @@ class BudgetGuard:
             return 0.0
         return max(0.0, _WINDOW_S - (now - min(timestamps)))
 
+    def _active_est_cost(self) -> Decimal:
+        active_est = Decimal("0")
+        for r in self._reservations.values():
+            active_est = _add_exact(active_est, Decimal(str(r["est_cost_cny"])))
+        return active_est
+
     def _remaining_decimal(self) -> Decimal | None:
         if self.config.max_spend_cny is None:
             return None
-        active_est = sum((Decimal(str(r["est_cost_cny"])) for r in self._reservations.values()), Decimal("0"))
-        rem = self.config.max_spend_cny - self._committed_spent - active_est
+        rem = _add_exact(self.config.max_spend_cny, -self._spent_exact)
+        rem = _add_exact(rem, -self._active_est_cost())
         return rem if rem >= 0 else Decimal("0")
 
     def _admission_failure(
@@ -365,10 +453,8 @@ class BudgetGuard:
             limit_s = str(cfg.max_spend_cny) if cfg.max_spend_cny is not None else "unlimited"
             return ("budget", f"tripped:{self._trip_reason or 'budget'}|{self._committed_spent}|{limit_s}")
 
-        active_est_cost = sum(
-            (Decimal(str(r["est_cost_cny"])) for r in self._reservations.values()), Decimal("0")
-        )
-        projected_spend = self._committed_spent + active_est_cost + est_cost
+        active_est_cost = self._active_est_cost()
+        projected_spend = _add_exact(_add_exact(self._spent_exact, active_est_cost), est_cost)
         if cfg.max_spend_cny is not None and projected_spend > cfg.max_spend_cny:
             return ("budget", f"max_spend_cny|{projected_spend}|{cfg.max_spend_cny}")
 
@@ -380,7 +466,7 @@ class BudgetGuard:
             return ("budget_tokens", f"max_total_tokens|{projected_tokens}|{cfg.max_total_tokens}")
 
         if max_cost_cny is not None:
-            cap = _non_negative_price(max_cost_cny, "max_cost_cny")
+            cap = max_cost_cny if isinstance(max_cost_cny, Decimal) else _non_negative_price(max_cost_cny, "max_cost_cny")
             if est_cost > cap:
                 return ("budget", f"max_cost_cny|{est_cost}|{cap}")
 
@@ -427,7 +513,7 @@ class BudgetGuard:
         with self._lock:
             now = self._now(now_s)
             expired_dirty = self._cleanup(now)
-            est_cost = compute_cost_cny(
+            est_cost = _compute_cost_exact(
                 est_in, est_out, self.config.input_price_per_m, self.config.output_price_per_m
             )
             failure = self._admission_failure(now, est_in, est_out, est_cost)
@@ -444,7 +530,11 @@ class BudgetGuard:
                 "est_cost_cny": str(est_cost),
                 "tag": str(tag or ""),
             }
-            self._persist()
+            try:
+                self._persist()
+            except BaseException:
+                self._reservations.pop(rid, None)
+                raise
             return rid
 
     def commit(
@@ -464,22 +554,27 @@ class BudgetGuard:
             in_tok = int(rec["est_input_tokens"]) if input_tokens is None else _validate_token_count(input_tokens, "input_tokens")
             out_tok = int(rec["est_output_tokens"]) if output_tokens is None else _validate_token_count(output_tokens, "output_tokens")
             if cost_cny is not None:
-                cost = _non_negative_price(cost_cny, "cost_cny").quantize(_COST_QUANT)
+                raw_cost = _non_negative_price(cost_cny, "cost_cny")
+                cost = _quantize_cost(raw_cost)
             else:
-                cost = compute_cost_cny(
+                raw_cost = _compute_cost_exact(
                     in_tok, out_tok, self.config.input_price_per_m, self.config.output_price_per_m
                 )
+                cost = _quantize_cost(raw_cost)
+            new_spent_exact = _add_exact(self._spent_exact, raw_cost)
+            new_spent_display = _quantize_cost(new_spent_exact)
 
             self._cleanup(now, keep_id=reservation_id)
             del self._reservations[reservation_id]
 
-            self._committed_spent += cost
+            self._spent_exact = new_spent_exact
+            self._committed_spent = new_spent_display
             self._committed_tokens += in_tok + out_tok
             self._committed_requests += 1
             self._window.append((now, in_tok + out_tok))
 
             cfg = self.config
-            if cfg.max_spend_cny is not None and self._committed_spent > cfg.max_spend_cny:
+            if cfg.max_spend_cny is not None and self._spent_exact > cfg.max_spend_cny:
                 self._tripped = True
                 self._trip_reason = "max_spend_cny"
                 self._cooldown_until_s = now
@@ -556,26 +651,29 @@ class BudgetGuard:
     ) -> dict[str, Any]:
         est_in = _validate_token_count(estimated_input_tokens, "estimated_input_tokens")
         est_out = _validate_token_count(estimated_output_tokens, "estimated_output_tokens")
+        cap = None if max_cost_cny is None else _non_negative_price(max_cost_cny, "max_cost_cny")
         with self._lock:
             now = self._now()
             dirty = self._cleanup(now)
-            est_cost = compute_cost_cny(
+            est_exact = _compute_cost_exact(
                 est_in, est_out, self.config.input_price_per_m, self.config.output_price_per_m
             )
-            failure = self._admission_failure(now, est_in, est_out, est_cost, max_cost_cny=max_cost_cny)
+            est_display = _quantize_cost(est_exact)
+            failure = self._admission_failure(now, est_in, est_out, est_exact, max_cost_cny=cap)
             if dirty:
                 self._persist()
             if failure is None:
-                return {"allowed": True, "reason": "ok", "estimated_cost_cny": str(est_cost)}
+                return {"allowed": True, "reason": "ok", "estimated_cost_cny": str(est_display)}
             kind, detail = failure
             reason = detail.split("|")[0] if kind == "budget" else (kind if kind != "budget_tokens" else detail.split("|")[0])
             if kind in ("rpm", "tpm", "in_flight"):
                 reason = f"{kind}_limit"
-            return {"allowed": False, "reason": reason, "estimated_cost_cny": str(est_cost)}
+            return {"allowed": False, "reason": reason, "estimated_cost_cny": str(est_display)}
 
     def reset_session(self) -> None:
         with self._lock:
             self._committed_spent = Decimal("0")
+            self._spent_exact = Decimal("0")
             self._committed_tokens = 0
             self._committed_requests = 0
             self._tripped = False
