@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from typing import Any, Optional
 
 from neurocu.contracts import ActionType, BBox, MotorAction, TargetRef, UIElement
@@ -24,6 +25,13 @@ MOUSE_ACTION_TYPES = frozenset({
     "click", "double_click", "right_click", "move", "drag",
 })
 KEYBOARD_ACTION_TYPES = frozenset({"type_text", "press_key"})
+
+
+def _normalize_ui_text(value: Any) -> str:
+    """UI 属性/目标匹配归一化：NFKC 全角转半角并剔除 Cf 零宽字符。"""
+    text = unicodedata.normalize("NFKC", str(value or ""))
+    text = "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+    return text.strip()
 
 
 def _box_contains(b: BBox, px: float, py: float) -> bool:
@@ -82,8 +90,14 @@ class ForbiddenZoneGuard:
 
     def check_mouse_point(self, px: float, py: float) -> tuple[bool, str]:
         """任一点落在任一禁区 BBox 内（含边界）→ (False, 'point_in_forbidden_box')。"""
+        try:
+            fx, fy = float(px), float(py)
+        except (TypeError, ValueError, OverflowError):
+            return False, "invalid_point"
+        if not (math.isfinite(fx) and math.isfinite(fy)):
+            return False, "non_finite_point"
         for box in self.forbidden_boxes:
-            if _box_contains(box, px, py):
+            if _box_contains(box, fx, fy):
                 return False, "point_in_forbidden_box"
         return True, "ok"
 
@@ -104,19 +118,24 @@ class ForbiddenZoneGuard:
             return []
         by = str(target.by or "").strip().lower()
         val = target.value
+        needle = _normalize_ui_text(val).casefold()
         out: list[UIElement] = []
         for el in target_elements:
             hit = False
-            if by == "index" and isinstance(val, int) and el.index == val:
+            if by == "index" and isinstance(val, int) and not isinstance(val, bool) and el.index == val:
                 hit = True
-            elif by == "automation_id" and str(val or "") == str(el.automation_id or ""):
+            elif (by == "automation_id"
+                  and needle == _normalize_ui_text(el.automation_id).casefold()):
                 hit = True
-            elif by == "name" and str(val or "") == str(el.name or ""):
+            elif by == "name" and needle == _normalize_ui_text(el.name).casefold():
                 hit = True
-            elif by == "text" and str(val or "") and str(val) in str(el.name or ""):
+            elif by == "text" and needle and needle in _normalize_ui_text(el.name).casefold():
                 hit = True
-            elif by == "runtime_id" and tuple(val or ()) == tuple(el.runtime_id or ()):
-                hit = True
+            elif by == "runtime_id":
+                try:
+                    hit = tuple(val or ()) == tuple(el.runtime_id or ())
+                except TypeError:
+                    hit = False
             if hit:
                 out.append(el)
         return out
@@ -131,11 +150,11 @@ class ForbiddenZoneGuard:
         return els[0] if els else None
 
     def _check_element_attributes(self, el: UIElement) -> tuple[bool, str]:
-        aid = str(getattr(el, "automation_id", "") or "")
+        aid = _normalize_ui_text(getattr(el, "automation_id", ""))
         for pattern in self._active_aid_patterns():
             if re.search(pattern, aid, re.IGNORECASE):
                 return False, "target_forbidden_automation_id"
-        name = str(getattr(el, "name", "") or "")
+        name = _normalize_ui_text(getattr(el, "name", ""))
         for pattern in self.forbidden_name_patterns:
             if re.search(pattern, name, re.IGNORECASE):
                 return False, "target_forbidden_name"
@@ -161,7 +180,13 @@ class ForbiddenZoneGuard:
         )
 
         # 1) 显式坐标 / 点引用：所有带点动作一律查起点
-        hint = action.point_hint()
+        try:
+            hint = action.point_hint()
+        except (OverflowError, TypeError, ValueError):
+            return False, "invalid_point"
+        target_by = str(action.target.by or "").strip().lower() if action.target is not None else ""
+        if target_by == "point" and hint is None:
+            return False, "invalid_point_target"
         if hint is not None:
             if not (math.isfinite(hint[0]) and math.isfinite(hint[1])):
                 return False, "non_finite_point"
@@ -170,16 +195,25 @@ class ForbiddenZoneGuard:
                 return False, reason
 
         # 2) 拖拽终点与整条轨迹线段都不能进入禁区（S08 修复：检查拖拽路径相交）
-        if action_name == "drag" and action.to_x is not None and action.to_y is not None:
-            if not (math.isfinite(float(action.to_x)) and math.isfinite(float(action.to_y))):
-                return False, "non_finite_point"
-            ok, reason = self.check_mouse_point(action.to_x, action.to_y)
-            if not ok:
-                return False, "drag_end_in_forbidden_box"
-            if hint is not None:
-                for box in self.forbidden_boxes:
-                    if _segment_hits_box(hint[0], hint[1], float(action.to_x), float(action.to_y), box):
-                        return False, "drag_path_in_forbidden_box"
+        if action_name == "drag":
+            has_to_x = action.to_x is not None
+            has_to_y = action.to_y is not None
+            if has_to_x != has_to_y:
+                return False, "incomplete_drag_target"
+            if has_to_x and has_to_y:
+                try:
+                    to_x, to_y = float(action.to_x), float(action.to_y)
+                except (OverflowError, TypeError, ValueError):
+                    return False, "invalid_drag_target"
+                if not (math.isfinite(to_x) and math.isfinite(to_y)):
+                    return False, "non_finite_point"
+                ok, reason = self.check_mouse_point(to_x, to_y)
+                if not ok:
+                    return False, "drag_end_in_forbidden_box"
+                if hint is not None:
+                    for box in self.forbidden_boxes:
+                        if _segment_hits_box(hint[0], hint[1], to_x, to_y, box):
+                            return False, "drag_path_in_forbidden_box"
 
         # 2.5) S10 修复：target.by="bbox" 也必须解析中心点与矩形查禁区
         if action.target is not None and str(action.target.by or "").strip().lower() == "bbox":
@@ -188,7 +222,7 @@ class ForbiddenZoneGuard:
                 return False, "invalid_target_bbox"
             try:
                 vals = [float(x) for x in v]
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return False, "invalid_target_bbox"
             if not all(math.isfinite(x) for x in vals) or vals[2] <= 0 or vals[3] <= 0:
                 return False, "invalid_target_bbox"

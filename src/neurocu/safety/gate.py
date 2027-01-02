@@ -97,8 +97,13 @@ class SecurityGate:
         current_exact_roi_hash: str = "",
     ) -> tuple[str, str]:
         """返回 ``(decision, reason)``，decision ∈ {'allow','needs_approval','deny'}。"""
-        # 1) 禁区硬底线
-        ok, reason = self.forbidden.check_action(action, target_elements, active_focus_rect)
+        if not isinstance(action, MotorAction):
+            return "deny", "invalid_action"
+        # 1) 禁区硬底线（任何异常都失败关闭）
+        try:
+            ok, reason = self.forbidden.check_action(action, target_elements, active_focus_rect)
+        except Exception:
+            return "deny", "forbidden_guard_error"
         if not ok:
             if reason == "focus_unknown_conservative_approval":
                 return "needs_approval", reason
@@ -107,7 +112,7 @@ class SecurityGate:
         if resolved_point is not None:
             try:
                 px, py = float(resolved_point[0]), float(resolved_point[1])
-            except (TypeError, ValueError, IndexError, KeyError):
+            except (TypeError, ValueError, IndexError, KeyError, OverflowError):
                 return "deny", "invalid_resolved_point"
             if not (math.isfinite(px) and math.isfinite(py)):
                 return "deny", "non_finite_point"
@@ -119,10 +124,12 @@ class SecurityGate:
         # low 级可疑措辞仍在显式不可信标志下做 risk 升级，避免误伤普通合法文本输入。
         meta = action.meta if isinstance(action.meta, dict) else {}
         explicit_untrusted = bool(meta.get("triggered_by_untrusted_ui"))
-        scan_text = meta.get("triggered_by_untrusted_ui", True) is not False
         high_injection = False
-        if scan_text and str(action.text or ""):
-            assessment = self.shield.assess_text(str(action.text or ""), source="action_text")
+        if str(action.text or ""):
+            try:
+                assessment = self.shield.assess_text(str(action.text or ""), source="action_text")
+            except Exception:
+                return "deny", "injection_scan_error"
             if assessment["level"] == "high":
                 high_injection = True
                 if isinstance(action.meta, dict):
@@ -133,8 +140,9 @@ class SecurityGate:
                 if isinstance(action.meta, dict):
                     action.meta["injection_warning"] = assessment["matched_patterns"]
 
-        # 3) 风险与令牌校验
-        risk = str(action.risk or "normal").strip().lower()
+        # 3) 风险与令牌校验（未知/畸形风险标签按 critical 失败关闭）
+        raw_risk = str(action.risk or "normal").strip().lower()
+        risk = raw_risk if raw_risk in ("normal", "caution", "critical") else "critical"
         needs_token = (
             high_injection
             or risk == "critical"
@@ -152,15 +160,19 @@ class SecurityGate:
             )
             return "needs_approval", reason
 
-        ok, verify_reason = self.ledger.verify_and_consume(
-            approval_token,
-            action,
-            resolved_point,
-            current_roi_hash,
-            self.effective_context_tag(context_tag),
-            now_ms=now_ms,
-            current_exact_roi_hash=current_exact_roi_hash,
-        )
+        try:
+            effective_context = self.effective_context_tag(context_tag)
+            ok, verify_reason = self.ledger.verify_and_consume(
+                approval_token,
+                action,
+                resolved_point,
+                current_roi_hash,
+                effective_context,
+                now_ms=now_ms,
+                current_exact_roi_hash=current_exact_roi_hash,
+            )
+        except Exception:
+            return "deny", "approval_verification_error"
         if ok:
             return "allow", "approved_token_consumed"
         return "deny", verify_reason

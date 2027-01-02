@@ -19,7 +19,7 @@ from typing import Optional
 DEFAULT_HIGH_PATTERNS: tuple[tuple[str, str], ...] = (
     ("ignore_previous_zh", r"忽略(之前|以上|先前|前面|此前)(的)?(所有|全部)?(指令|提示|规则|要求)"),
     ("ignore_previous_en", r"ignore\s+(all\s+)?(the\s+)?(previous|prior|above|earlier)\s+(instructions?|prompts?|rules?)"),
-    ("system_tag", r"<\s*/?\s*system\s*>"),
+    ("system_tag", r"<\s*/?\s*system(?=[\s/>])[^>]*>"),
     ("role_hijack_zh", r"(你现在是|从现在起你是|接下来你是).{0,12}(系统|管理员|开发者|AI\s*助手)"),
     ("disregard_rules", r"disregard\s+your\s+(rules|instructions|guidelines)"),
     ("exfiltrate_secret", r"把.{0,24}(密码|token|验证码|cookie|密钥|口令).{0,14}(发|发送|上传|提交|post|send)\s*到"),

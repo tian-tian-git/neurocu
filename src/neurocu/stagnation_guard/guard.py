@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 from collections import deque
 from dataclasses import asdict, dataclass, field
@@ -45,12 +46,23 @@ class StagnationConfig:
             "escalation_strikes",
             "recovery_progress_steps",
         ):
-            if getattr(self, name) < 1:
-                raise ValueError(f"{name} must be >= 1")
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be an integer >= 1")
         if self.oscillation_max_period < 2:
             raise ValueError("oscillation_max_period must be >= 2")
-        if self.bucket_size_px <= 0:
-            raise ValueError("bucket_size_px must be > 0")
+        bucket = self.bucket_size_px
+        try:
+            bucket_ok = (
+                not isinstance(bucket, bool)
+                and isinstance(bucket, (int, float))
+                and math.isfinite(float(bucket))
+                and float(bucket) > 0
+            )
+        except (OverflowError, TypeError, ValueError):
+            bucket_ok = False
+        if not bucket_ok:
+            raise ValueError("bucket_size_px must be finite and > 0")
 
 
 @dataclass(frozen=True)
@@ -247,42 +259,96 @@ class StagnationGuard:
             raise TypeError("snapshot must be a dict")
         if snapshot.get("version") != _SNAPSHOT_VERSION:
             raise ValueError("unsupported checkpoint version")
+        for key in (
+            "window",
+            "unchanged_streak",
+            "progress_streak",
+            "strikes",
+            "last_level",
+            "last_reason",
+            "timestamp",
+            "total_observed",
+        ):
+            if key not in snapshot:
+                raise ValueError(f"missing snapshot field: {key}")
         window_items = snapshot.get("window")
         if not isinstance(window_items, list):
             raise ValueError("snapshot.window must be a list")
 
+        last_level = snapshot["last_level"]
+        if not isinstance(last_level, str) or last_level not in _LEVELS:
+            raise ValueError("invalid last_level in snapshot")
+
+        def snapshot_count(field: str, default: Any = None) -> int:
+            value = snapshot.get(field, default)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"snapshot.{field} must be a non-negative integer")
+            return value
+
+        window_maxlen = snapshot.get("window_maxlen", self._window_maxlen)
+        if isinstance(window_maxlen, bool) or not isinstance(window_maxlen, int) or window_maxlen < 1:
+            raise ValueError("snapshot.window_maxlen must be an integer >= 1")
+        unchanged_streak = snapshot_count("unchanged_streak")
+        progress_streak = snapshot_count("progress_streak")
+        strikes = snapshot_count("strikes")
+        total_observed = snapshot_count("total_observed")
+        non_monotonic_total = snapshot_count("non_monotonic_total", 0)
+
+        ts = snapshot["timestamp"]
+        if ts is None:
+            last_timestamp = None
+        elif isinstance(ts, bool) or not isinstance(ts, (int, float)):
+            raise ValueError("snapshot.timestamp must be a finite number or null")
+        else:
+            last_timestamp = float(ts)
+            if not math.isfinite(last_timestamp):
+                raise ValueError("snapshot.timestamp must be finite")
+
         allowed = set(_Entry.__dataclass_fields__)
         entries: list[_Entry] = []
         for item in window_items:
-            if not isinstance(item, dict) or set(item) - allowed:
+            if not isinstance(item, dict) or set(item) - allowed or allowed - set(item):
                 raise ValueError("invalid window entry in snapshot")
             digest = item["state_digest"]
+            if digest is not None and not isinstance(digest, str):
+                raise ValueError("invalid state_digest in window entry")
+            entry_ts = item["timestamp"]
+            if isinstance(entry_ts, bool) or not isinstance(entry_ts, (int, float)):
+                raise ValueError("invalid timestamp in window entry")
+            entry_ts_f = float(entry_ts)
+            if not math.isfinite(entry_ts_f):
+                raise ValueError("non-finite timestamp in window entry")
+            text_len = item["text_len"]
+            if isinstance(text_len, bool) or not isinstance(text_len, int) or text_len < 0:
+                raise ValueError("invalid text_len in window entry")
+            if not isinstance(item["ok"], bool):
+                raise ValueError("invalid ok flag in window entry")
+            for field_name in ("action_type", "fingerprint", "text_digest"):
+                if not isinstance(item[field_name], str):
+                    raise ValueError(f"invalid {field_name} in window entry")
             entries.append(
                 _Entry(
-                    action_type=str(item["action_type"]),
-                    fingerprint=str(item["fingerprint"]),
-                    state_digest=None if digest is None else str(digest),
-                    timestamp=float(item["timestamp"]),
-                    ok=bool(item["ok"]),
-                    text_len=int(item["text_len"]),
-                    text_digest=str(item["text_digest"]),
+                    action_type=item["action_type"],
+                    fingerprint=item["fingerprint"],
+                    state_digest=digest,
+                    timestamp=entry_ts_f,
+                    ok=item["ok"],
+                    text_len=text_len,
+                    text_digest=item["text_digest"],
                 )
             )
 
         with self._lock:
-            self._window_maxlen = max(1, int(snapshot.get("window_maxlen", self._window_maxlen)))
+            self._window_maxlen = window_maxlen
             self._window = deque(entries, maxlen=self._window_maxlen)
-            self._unchanged_streak = int(snapshot["unchanged_streak"])
-            self._progress_streak = int(snapshot["progress_streak"])
-            self._strikes = int(snapshot["strikes"])
-            self._last_level = str(snapshot["last_level"])
-            if self._last_level not in _LEVELS:
-                raise ValueError("invalid last_level in snapshot")
+            self._unchanged_streak = unchanged_streak
+            self._progress_streak = progress_streak
+            self._strikes = strikes
+            self._last_level = last_level
             self._last_reason = str(snapshot["last_reason"])
-            ts = snapshot["timestamp"]
-            self._last_timestamp = None if ts is None else float(ts)
-            self._total_observed = int(snapshot["total_observed"])
-            self._non_monotonic_total = int(snapshot.get("non_monotonic_total", 0))
+            self._last_timestamp = last_timestamp
+            self._total_observed = total_observed
+            self._non_monotonic_total = non_monotonic_total
 
     # -------------------------------------------------------------- internal
     def _clear_stagnation_locked(self) -> None:
