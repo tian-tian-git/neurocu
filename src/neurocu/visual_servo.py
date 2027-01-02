@@ -43,7 +43,10 @@ _VALID_CLICK_BUTTONS = frozenset({"left", "right", "middle"})
 def _is_finite_number(v: Any) -> bool:
     if isinstance(v, bool) or not isinstance(v, (int, float, np.integer, np.floating)):
         return False
-    return math.isfinite(float(v))
+    try:
+        return math.isfinite(float(v))
+    except (OverflowError, TypeError, ValueError):
+        return False
 
 
 def _is_int_strict(v: Any) -> bool:
@@ -195,6 +198,7 @@ class BiomimeticServo:
         self._last_status = "tracking"
         self._last_error_vec = (0.0, 0.0)
         self._last_error_norm: float | None = None
+        self._last_raw_error_norm: float | None = None
         self._last_effector: tuple[float, float] | None = None
         self._sim_effector: tuple[float, float] | None = None
         self._last_gain = self._effective_base_gain(0.0)
@@ -280,6 +284,7 @@ class BiomimeticServo:
         self._prev_nonhold_norm = None
         self._last_move = (0.0, 0.0)
         self._last_converged = False
+        self._last_raw_error_norm = None
         if self._lost_streak > int(self.config.lost_grace_ticks):
             self._lost_latch = True
             return self._result("target_lost", converged=False)
@@ -310,7 +315,9 @@ class BiomimeticServo:
         target_xy = _as_xy(target_raw) if target_present else None
         confident = observation.get("target_confident", True)
         if not isinstance(confident, bool):
-            confident = bool(confident)
+            return self._result("invalid_input", converged=False)
+
+        raw_err_norm: float | None = None
 
         # reticle 模式优先使用 error_px
         e_vec: tuple[float, float] | None = None
@@ -320,6 +327,12 @@ class BiomimeticServo:
                 err_xy = _as_xy(observation.get("error_px"))
                 if err_xy is None:
                     return self._result("invalid_input", converged=False)
+                eff_raw = observation.get("effector")
+                if eff_raw is not None:
+                    eff_xy = _as_xy(eff_raw)
+                    if eff_xy is None:
+                        return self._result("invalid_input", converged=False)
+                    self._last_effector = eff_xy
                 if target_present and target_raw is not None and _as_xy(target_raw) is None:
                     # 目标坐标明确为非有限数值（NaN/inf）时按遮挡处理
                     try:
@@ -330,6 +343,7 @@ class BiomimeticServo:
                 if not confident:
                     return self._handle_occluded()
                 e_vec = err_xy
+                raw_err_norm = float(math.hypot(err_xy[0], err_xy[1]))
             else:
                 if not confident:
                     return self._handle_occluded()
@@ -344,6 +358,7 @@ class BiomimeticServo:
                     return self._result("invalid_input", converged=False)
                 self._last_effector = eff_xy
                 e_vec = (target_xy[0] - eff_xy[0], target_xy[1] - eff_xy[1])
+                raw_err_norm = float(math.hypot(e_vec[0], e_vec[1]))
                 if not confident:
                     return self._handle_occluded()
         else:
@@ -383,6 +398,7 @@ class BiomimeticServo:
                 self._filtered_target[0] - eff_xy[0],
                 self._filtered_target[1] - eff_xy[1],
             )
+            raw_err_norm = float(math.hypot(target_xy[0] - eff_xy[0], target_xy[1] - eff_xy[1]))
 
         assert e_vec is not None
         if not (math.isfinite(e_vec[0]) and math.isfinite(e_vec[1])):
@@ -391,6 +407,7 @@ class BiomimeticServo:
         # 目标恢复有效观测：清零丢失连击
         self._lost_streak = 0
         err_norm = float(math.hypot(e_vec[0], e_vec[1]))
+        self._last_raw_error_norm = float(raw_err_norm if raw_err_norm is not None else err_norm)
         cfg = self.config
 
         # 速度估计（仅用于内部前馈；非单调/倒退 now_ms 安全忽略）
@@ -540,8 +557,9 @@ class BiomimeticServo:
 
             s = self.step(obs)
             ticks += 1
+            can_apply = ticks <= tick_limit
 
-            if s["action"] is not None and not s["converged"] and s["status"] == "tracking":
+            if can_apply and s["action"] is not None and not s["converged"] and s["status"] == "tracking":
                 move_steps += 1
                 if apply_fn is not None:
                     apply_fn(s["action"])
@@ -563,9 +581,10 @@ class BiomimeticServo:
             if final_status in _TERMINAL_STATUSES:
                 reason = f"terminal status: {final_status}"
                 break
-            # holding 拍在预算到点时立即终止；末拍位移允许追加一次只读观测确认是否落入容差
-            if ticks >= tick_limit and s["action"] is None:
-                break
+            # holding 拍在预算到点时立即终止；末拍位移允许追加一次只读确认拍（不 apply 新动作）
+            if ticks >= tick_limit:
+                if not can_apply or s["action"] is None:
+                    break
             if sleeper is not None:
                 sleeper(0.0)
         else:
@@ -606,6 +625,8 @@ class BiomimeticServo:
             return {"allowed": False, "reason": "not converged on latest valid observation", "action": None}
         if not self._last_converged or self._last_error_norm > float(self.config.tolerance_px):
             return {"allowed": False, "reason": "latest error exceeds tolerance", "action": None}
+        if self._last_raw_error_norm is None or self._last_raw_error_norm > float(self.config.tolerance_px):
+            return {"allowed": False, "reason": "raw target error exceeds tolerance", "action": None}
 
         if self._last_effector is not None:
             cx, cy = self._last_effector
@@ -805,7 +826,13 @@ def locate_template_ncc(
 
     score_out = float(best_score if best_xy is not None else 0.0)
     score_out = max(-1.0, min(1.0, score_out)) if math.isfinite(score_out) else 0.0
-    if best_xy is not None and score_out >= min_s:
+    best_nonzero = bool(
+        best_xy is not None
+        and 0 <= best_xy[1] < out_h
+        and 0 <= best_xy[0] < out_w
+        and bool(w_nonzero[best_xy[1], best_xy[0]])
+    )
+    if best_xy is not None and score_out >= min_s and best_nonzero:
         bx = x0 + int(best_xy[0])
         by = y0 + int(best_xy[1])
         cx_f = bx + (tw - 1) / 2.0
@@ -817,10 +844,16 @@ def locate_template_ncc(
             "bbox": [int(bx), int(by), int(bx + tw), int(by + th)],
             "reason": "matched",
         }
+    if best_xy is not None and not best_nonzero:
+        reason_out = "zero-variance window"
+    elif best_xy is not None:
+        reason_out = "score below min_score"
+    else:
+        reason_out = "no candidates"
     return {
         "found": False,
         "center": None,
         "score": score_out,
         "bbox": None,
-        "reason": "score below min_score" if best_xy is not None else "no candidates",
+        "reason": reason_out,
     }

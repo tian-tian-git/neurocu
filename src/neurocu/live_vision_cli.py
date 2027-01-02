@@ -92,9 +92,17 @@ class LiveVisionConfig:
         for name, value in (("max_image_side", self.max_image_side), ("thumb_side", self.thumb_side)):
             if isinstance(value, bool) or not isinstance(value, int) or value < 64:
                 raise ValueError(f"{name} must be an integer >= 64")
-        if not math.isfinite(float(self.timeout_s)) or float(self.timeout_s) <= 0:
+        try:
+            timeout_f = float(self.timeout_s)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("timeout_s must be positive and finite") from None
+        if isinstance(self.timeout_s, bool) or not math.isfinite(timeout_f) or timeout_f <= 0:
             raise ValueError("timeout_s must be positive and finite")
-        if not math.isfinite(float(self.settle_delay_s)) or float(self.settle_delay_s) < 0:
+        try:
+            settle_f = float(self.settle_delay_s)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("settle_delay_s must be non-negative and finite") from None
+        if isinstance(self.settle_delay_s, bool) or not math.isfinite(settle_f) or settle_f < 0:
             raise ValueError("settle_delay_s must be non-negative and finite")
         if not isinstance(self.api_key_env, str) or not self.api_key_env.strip():
             raise ValueError("api_key_env must be a non-empty environment variable name")
@@ -162,14 +170,35 @@ def action_to_motor_action(
                 return None, "missing_point"
             x = _finite_number(action["x"])
             y = _finite_number(action["y"])
-            button = action.get("button")
-            clicks = action.get("clicks", 1)
+            button_raw = action.get("button")
+            if button_raw is None:
+                button = "left"
+            elif not isinstance(button_raw, str):
+                return None, "unsupported_button"
+            else:
+                button = button_raw.strip().lower()
+                if button not in ("left", "right", "middle"):
+                    return None, "unsupported_button"
+            if button == "middle":
+                # MotorAction 无中键类型：绝不静默退化为左键
+                return None, "unsupported_button"
+            clicks_raw = action.get("clicks", 1)
+            if clicks_raw is None:
+                n_clicks = 1
+            else:
+                if isinstance(clicks_raw, bool):
+                    return None, "unsupported_click_count"
+                clicks_f = _finite_number(clicks_raw)
+                n_clicks = min(3, max(1, int(round(clicks_f))))
             if button == "right":
                 ma_type = ActionType.RIGHT_CLICK
-            elif clicks is not None and not isinstance(clicks, bool) and int(clicks) == 2:
+            elif n_clicks == 2:
                 ma_type = ActionType.DOUBLE_CLICK
-            else:
+            elif n_clicks == 1:
                 ma_type = ActionType.CLICK
+            else:
+                # MotorAction 仅支持单击/双击：三击绝不静默降级
+                return None, "unsupported_click_count"
             return MotorAction(action_type=ma_type, x=x, y=y), ""
 
         if atype == "move_abs":
@@ -189,12 +218,18 @@ def action_to_motor_action(
             if not isinstance(pos, (tuple, list)) or len(pos) != 2:
                 return None, "invalid_coordinate"
             cx, cy = _finite_number(pos[0]), _finite_number(pos[1])
-            return MotorAction(action_type=ActionType.MOVE, x=cx + dx, y=cy + dy), ""
+            nx, ny = cx + dx, cy + dy
+            if not (math.isfinite(nx) and math.isfinite(ny)):
+                return None, "invalid_coordinate"
+            return MotorAction(action_type=ActionType.MOVE, x=nx, y=ny), ""
 
         if atype == "scroll":
             raw_delta = action.get("delta", action.get("scroll_y", 0))
             delta_f = _finite_number(raw_delta if raw_delta is not None else 0)
-            scroll_x = int(_finite_number(action.get("scroll_x", 0) or 0))
+            scroll_x_f = _finite_number(action.get("scroll_x", 0) or 0)
+            if abs(delta_f) > 10000 or abs(scroll_x_f) > 10000:
+                return None, "scroll_delta_out_of_range"
+            scroll_x = int(scroll_x_f)
             scroll_y = int(delta_f)
             if scroll_y == 0 and scroll_x == 0:
                 return None, "empty_scroll"
@@ -209,14 +244,14 @@ def action_to_motor_action(
             if not key:
                 return None, "missing_key"
             dur = int(_finite_number(action.get("duration_ms") or 10))
-            return MotorAction(action_type=ActionType.PRESS_KEY, text=key, duration_ms=max(1, dur)), ""
+            return MotorAction(action_type=ActionType.PRESS_KEY, text=key, duration_ms=min(10000, max(1, dur))), ""
 
         if atype == "key_hold":
             key = str(action.get("key") or "").strip()
             if not key:
                 return None, "missing_key"
             dur = int(_finite_number(action.get("duration_ms") if action.get("duration_ms") is not None else 200))
-            return MotorAction(action_type=ActionType.PRESS_KEY, text=key, duration_ms=max(10, dur)), ""
+            return MotorAction(action_type=ActionType.PRESS_KEY, text=key, duration_ms=min(10000, max(10, dur))), ""
 
         if atype == "chord":
             keys = action.get("keys")
@@ -260,11 +295,34 @@ def action_to_motor_action(
 
 def _scrub(text: Any, api_key: str | None) -> str:
     s = "" if text is None else str(text)
+    variants: set[str] = set()
     if api_key:
-        s = s.replace(api_key, "[REDACTED]")
+        key = str(api_key)
+        variants.add(key)
+        try:
+            variants.add(json.dumps(key, ensure_ascii=False))
+            variants.add(json.dumps(key, ensure_ascii=True))
+            variants.add(json.dumps(key, ensure_ascii=False)[1:-1])
+            variants.add(json.dumps(key, ensure_ascii=True)[1:-1])
+        except Exception:
+            pass
+        try:
+            r = repr(key)
+            variants.add(r)
+            if len(r) >= 2 and r[0] in "'\"" and r[-1] == r[0]:
+                variants.add(r[1:-1])
+        except Exception:
+            pass
+        try:
+            variants.add(key.encode("unicode_escape").decode("ascii", errors="ignore"))
+        except Exception:
+            pass
+        for v in sorted((x for x in variants if x), key=len, reverse=True):
+            s = s.replace(v, "[REDACTED]")
     s = redact_secrets(s, None)
     if api_key:
-        s = s.replace(api_key, "[REDACTED]")
+        for v in sorted((x for x in variants if x), key=len, reverse=True):
+            s = s.replace(v, "[REDACTED]")
     return s
 
 
@@ -310,9 +368,27 @@ def _default_real_executor() -> Callable[[MotorAction], Any]:
 
 
 _RESERVED_DEVICE_NAMES = frozenset(
-    {"CON", "PRN", "AUX", "NUL"}
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
     | {f"COM{i}" for i in range(1, 10)}
     | {f"LPT{i}" for i in range(1, 10)}
+    | {"COM\u00b9", "COM\u00b2", "COM\u00b3", "LPT\u00b9", "LPT\u00b2", "LPT\u00b3"}
+)
+_IMAGE_REPORT_SUFFIXES = (
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".jpe",
+    ".jfif",
+    ".webp",
+    ".bmp",
+    ".gif",
+    ".tif",
+    ".tiff",
+    ".ico",
+    ".heic",
+    ".heif",
+    ".avif",
+    ".svg",
 )
 
 
@@ -356,7 +432,8 @@ def _has_non_drive_colon(path_str: str) -> bool:
 
 def _is_reserved_device_leaf(name: str) -> bool:
     leaf = name.rstrip(" .")
-    return leaf.split(".")[0].upper() in _RESERVED_DEVICE_NAMES
+    stem = leaf.split(".")[0].rstrip(" .")
+    return stem.upper() in _RESERVED_DEVICE_NAMES
 
 
 def _is_forbidden_debug_dir(resolved: Path) -> bool:
@@ -380,7 +457,7 @@ def _is_forbidden_debug_dir(resolved: Path) -> bool:
 def _check_report_out_path(report_out: str) -> Path:
     out = Path(report_out).expanduser().resolve()
     leaf = out.name.rstrip(" .")
-    if leaf.lower().endswith((".png", ".jpg", ".jpeg")):
+    if leaf.lower().endswith(_IMAGE_REPORT_SUFFIXES):
         raise ValueError("report_out_image_suffix_refused")
     if _has_non_drive_colon(str(out)) or ":" in out.name:
         raise ValueError("report_out_ads_colon_refused")
@@ -475,7 +552,7 @@ def run_live_session(
         "dry_run_actions": 0,
         "debug_images_written": 0,
         "transport_injected": transport is not None,
-        "model": str(config.model),
+        "model": _scrub(str(config.model), resolved_key),
         "base_url_host": str(host),
         "halt_reason": "",
         "step_records": [],

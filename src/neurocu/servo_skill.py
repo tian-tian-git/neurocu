@@ -55,7 +55,10 @@ _EGO_CROP_SIDE = 128
 def _is_finite_number(v: Any) -> bool:
     if isinstance(v, bool) or not isinstance(v, (int, float, np.integer, np.floating)):
         return False
-    return math.isfinite(float(v))
+    try:
+        return math.isfinite(float(v))
+    except (OverflowError, TypeError, ValueError):
+        return False
 
 
 def _is_int_strict(v: Any) -> bool:
@@ -486,6 +489,7 @@ class AimAndClickSkill:
             else:
                 obs = {
                     "error_px": (float(cx) - float(r_xy[0]), float(cy) - float(r_xy[1])),
+                    "effector": (float(r_xy[0]), float(r_xy[1])),
                     "target": (float(cx), float(cy)),
                     "target_confident": True,
                     "now_ms": float(t_now),
@@ -516,7 +520,11 @@ class AimAndClickSkill:
                 except Exception:
                     click_res = {"allowed": False}
 
-            if click_res.get("allowed") is True and _action_ok(click_res.get("action")):
+            if (
+                click_res.get("allowed") is True
+                and _action_ok(click_res.get("action"))
+                and err_norm <= float(cfg.tolerance_px)
+            ):
                 if float(t_now) - float(self._last_click_logical_ms) >= float(cfg.cooldown_ms):
                     click_action = dict(click_res["action"])
                     status = "ready_to_click"
@@ -640,9 +648,13 @@ class AimAndClickSkill:
                     moves_applied += 1
 
             click_act = out["click_action"]
-            if click_act is not None:
-                if apply_fn is not None:
+            if click_act is not None and apply_fn is not None:
+                try:
                     apply_fn(click_act)
+                except Exception:
+                    # 回调可能已部分发出输入：保守启动冷却/计数后再向上抛出
+                    self.notify_click_executed(now_ms)
+                    raise
                 self.notify_click_executed(now_ms)
                 click_events.append(
                     {
